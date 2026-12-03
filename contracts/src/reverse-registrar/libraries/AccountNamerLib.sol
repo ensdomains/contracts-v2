@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.13;
 
+import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
 import {IContractNamer} from "../interfaces/IContractNamer.sol";
@@ -30,6 +31,13 @@ library AccountNamerLib {
             } catch {}
             if (!canName) {
                 try IContractNamer(account).isContractNamer(namer) returns (bool can) {
+                    canName = can;
+                } catch {}
+            }
+            if (!canName) {
+                try IAccessControl(account).hasRole(0 /* DEFAULT_ADMIN_ROLE */, namer) returns (
+                    bool can
+                ) {
                     canName = can;
                 } catch {}
             }
