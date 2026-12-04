@@ -74,6 +74,19 @@ contract AccountNamerLibTest is Test {
         assertFalse(AccountNamerLib.isNamer(a, user1), "revoke");
     }
 
+    function test_access_role() external {
+        address a = address(access);
+        assertFalse(AccountNamerLib.isNamer(a, user1), "user1");
+
+        vm.prank(accessAdmin);
+        access.grantRole(AccountNamerLib.NAMER_ROLE, user1);
+        assertTrue(AccountNamerLib.isNamer(a, user1), "grant");
+
+        vm.prank(accessAdmin);
+        access.revokeRole(AccountNamerLib.NAMER_ROLE, user1);
+        assertFalse(AccountNamerLib.isNamer(a, user1), "revoke");
+    }
+
     function test_namer() external view {
         address a = address(namer);
         assertTrue(AccountNamerLib.isNamer(a, a), "self");

@@ -9,6 +9,16 @@ import {IContractNamer} from "../interfaces/IContractNamer.sol";
 /// @dev Determine if an address is nameable.
 library AccountNamerLib {
     ////////////////////////////////////////////////////////////////////////
+    // Constants
+    ////////////////////////////////////////////////////////////////////////
+
+    /// @dev Same as `AccessControl.DEFAULT_ADMIN_ROLE`
+    bytes32 private constant ADMIN_ROLE = 0;
+
+    /// @dev `AccessControl` role for naming.
+    bytes32 internal constant NAMER_ROLE = keccak256("ENS_NAMER_ROLE");
+
+    ////////////////////////////////////////////////////////////////////////
     // Errors
     ////////////////////////////////////////////////////////////////////////
 
@@ -35,10 +45,15 @@ library AccountNamerLib {
                 } catch {}
             }
             if (!canName) {
-                try IAccessControl(account).hasRole(0 /* DEFAULT_ADMIN_ROLE */, namer) returns (
-                    bool can
-                ) {
-                    canName = can;
+                try IAccessControl(account).hasRole(ADMIN_ROLE, namer) returns (bool canAdmin) {
+                    canName = canAdmin;
+                    if (!canName) {
+                        try IAccessControl(account).hasRole(NAMER_ROLE, namer) returns (
+                            bool canNamer
+                        ) {
+                            canName = canNamer;
+                        } catch {}
+                    }
                 } catch {}
             }
         }
