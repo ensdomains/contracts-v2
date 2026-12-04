@@ -81,7 +81,8 @@ contract the bundled set omits.
 `<network>-adhoc/` unless `--deployment-network` names another namespace. A record
 that names this build's code on the chain, with the same constructor arguments, is
 reused. Otherwise the contract is deployed again, and the old record moves to a
-record archive.
+record archive. When phase 1 archives `<network>/` for a fresh deploy,
+`<network>-adhoc/` moves with it to `<archive>-adhoc/`.
 
 A record archive keeps records that were replaced in a namespace, so their
 addresses stay on record and their source can still be verified. It is named
