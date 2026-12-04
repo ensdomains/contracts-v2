@@ -42,8 +42,15 @@ export default execute(
       ],
     });
 
-    if (dnsRegistrar.newlyDeployed) {
-      const roles = DEPLOYMENT_ROLES.TEMPORARY_DNS_REGISTRAR_ROOT;
+    // Granted whenever missing, so a resumed deploy repairs a grant an earlier run
+    // did not make. Where the deployer holds no admin role (the DAO grants it), it
+    // only warns.
+    const roles = DEPLOYMENT_ROLES.TEMPORARY_DNS_REGISTRAR_ROOT;
+    const hasGrant = await read(rootRegistry, {
+      functionName: "hasRootRoles",
+      args: [roles, dnsRegistrar.address],
+    });
+    if (!hasGrant) {
       const canGrant = await read(rootRegistry, {
         functionName: "hasRootRoles",
         args: [toRequiredGrantRevokeRoles(roles), deployer],
@@ -52,10 +59,7 @@ export default execute(
         await write(rootRegistry, {
           account: deployer,
           functionName: "grantRootRoles",
-          args: [
-            DEPLOYMENT_ROLES.TEMPORARY_DNS_REGISTRAR_ROOT,
-            dnsRegistrar.address,
-          ],
+          args: [roles, dnsRegistrar.address],
         });
       } else {
         console.warn(`  -- Warn: TemporaryDNSRegistrar requires root roles`);

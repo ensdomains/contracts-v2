@@ -1382,7 +1382,7 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
 
         // abandoned orphan cannot be registered
         // cannot be rewrapped because parent is migrated
-        vm.expectRevert(abi.encodeWithSelector(LibMigration.NameRequiresMigration.selector));
+        vm.expectRevert(abi.encodeWithSelector(IWrapperRegistry.NameRequiresMigration.selector));
         vm.prank(testOwner);
         registry2.register("sub", testOwner, IRegistry(address(0)), address(0), 0, _soon());
     }

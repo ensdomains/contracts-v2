@@ -2,7 +2,10 @@ import type { NewTaskActionFunction } from "hardhat/types/tasks";
 
 import { parseMigrationNetwork } from "../../../script/migrations/plumbing.js";
 
-import { deployV2 } from "../../../script/migrate.js";
+import {
+  deployV2,
+  requireDeferredSeparateSigners,
+} from "../../../script/migrate.js";
 import { createSnapshot, saveSnapshotFile } from "./snapshot-utils.js";
 import {
   isTenderlyVirtualRpc,
@@ -55,6 +58,17 @@ const action: NewTaskActionFunction<DeployV2TaskArgs> = async (args, hre) => {
       args.owner === "" && migrationNetwork === "mainnet"
         ? { owner: undefined, ownerPrivateKey: undefined }
         : {};
+
+    await requireDeferredSeparateSigners({
+      network: migrationNetwork,
+      rpcUrl,
+      provider: connection.provider,
+      chainId: args.chainId || undefined,
+      deployer: signers.deployer,
+      owner: "owner" in ownerOverride ? undefined : signers.owner,
+      v1Owner: signers.v1Owner,
+      deferV1OwnerTransactions: args.deferV1OwnerTransactions,
+    });
 
     if (args.snapshotFile !== "") {
       const snapshotId = await createSnapshot(connection.provider);
