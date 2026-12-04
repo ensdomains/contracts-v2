@@ -278,6 +278,6 @@ contract WrapperRegistry is
         // and reserving the label would lock it forever; positive expiry on either
         // side marks a completed migration.
         (uint32 fuses, ) = _getWrapperData(node);
-        return LibMigration.isEmancipatedChild(fuses) && _REGISTRY_V1.owner(node) != address(0);
+        return LibMigration.isEmancipatedChild(fuses);
     }
 }

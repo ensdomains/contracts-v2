@@ -23,6 +23,7 @@ import {
   getLabelAt,
   getParentName,
   idFromLabel,
+  labelhash,
   namehash,
 } from "../utils/utils.js";
 import {
@@ -243,6 +244,18 @@ describe("Migration", () => {
       return env.v1.NameWrapper.write.setFuses([this.namehash, fuses], {
         account: this.account,
       });
+    }
+    unwrap(nodeOwner = this.account.address) {
+      const parentName = getParentName(this.name);
+      return parentName === "eth"
+        ? env.v1.NameWrapper.write.unwrapETH2LD(
+            [labelhash(this.label), this.account.address, nodeOwner],
+            { account: this.account },
+          )
+        : env.v1.NameWrapper.write.unwrap(
+            [namehash(parentName), labelhash(this.label), nodeOwner],
+            { account: this.account },
+          );
     }
     override async migrate(args: MigrateArgs) {
       return env.waitFor(
@@ -699,6 +712,32 @@ describe("Migration", () => {
       });
       await detachedChild.checkMigrated();
       await detachedChild.checkResolution();
+    });
+
+    it("migrate abandoned child", async () => {
+      const locked = await registerWrapped({ fuses: FUSES.CANNOT_UNWRAP });
+      const abandonedChild = await locked.createChild({
+        fuses: FUSES.PARENT_CANNOT_CONTROL,
+      });
+      await abandonedChild.setupPublicResolver();
+      await abandonedChild.checkResolution();
+      await abandonedChild.unwrap(); // cannot unwrap to zeroAddress
+      await locked.migrate({
+        target: env.v2.LockedMigrationController.address,
+      });
+      // name cannot be registered
+      // child is PCC and cannot be rewrapped => can never be migrated
+      const lockedRegistry = locked.wrapperRegistry();
+      expect(
+        lockedRegistry.write.register([
+          abandonedChild.label,
+          abandonedChild.account.address,
+          zeroAddress,
+          zeroAddress,
+          0n,
+          MAX_EXPIRY,
+        ]),
+      ).rejects.toThrow("NameRequiresMigration");
     });
 
     it("unmigrated locked child", async () => {
