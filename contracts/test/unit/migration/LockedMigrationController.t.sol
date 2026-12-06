@@ -1380,12 +1380,11 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
         IWrapperRegistry registry2 =
             IWrapperRegistry(address(ethRegistry.getSubregistry(data2.label)));
 
-        // abandoned orphan must not lock the label forever — guard treats the empty
-        // v1 record as relinquishment and allows fresh registration in v2
+        // abandoned orphan cannot be registered
+        // cannot be rewrapped because parent is migrated
+        vm.expectRevert(abi.encodeWithSelector(IWrapperRegistry.NameRequiresMigration.selector));
         vm.prank(testOwner);
-        uint256 tokenId =
-            registry2.register("sub", testOwner, IRegistry(address(0)), address(0), 0, _soon());
-        assertEq(registry2.ownerOf(tokenId), testOwner, "label registered to new owner");
+        registry2.register("sub", testOwner, IRegistry(address(0)), address(0), 0, _soon());
     }
 
     function test_migrate_frozenTokenApproval() external {
