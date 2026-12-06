@@ -3,6 +3,8 @@ pragma solidity >=0.8.13;
 
 import {NameCoder} from "@ens/contracts/utils/NameCoder.sol";
 import {BytesUtils} from "@ens/contracts/utils/BytesUtils.sol";
+import {VerifiableFactory} from "@ensdomains/verifiable-factory/VerifiableFactory.sol";
+import {ERC165} from "@openzeppelin/contracts/utils/introspection/ERC165.sol";
 
 import {
     IEACGrantInitializable,
@@ -12,32 +14,57 @@ import {EACBaseRolesLib} from "~src/access-control/libraries/EACBaseRolesLib.sol
 import {RegistryRolesLib} from "~src/registry/libraries/RegistryRolesLib.sol";
 import {WrapperRegistryLib} from "~src/registry/libraries/WrapperRegistryLib.sol";
 import {IRegistry} from "~src/registry/interfaces/IRegistry.sol";
+import {IWrapperRegistry} from "~src/registry/interfaces/IWrapperRegistry.sol";
 import {IPermissionedRegistry} from "~src/registry/interfaces/IPermissionedRegistry.sol";
 import {PermissionedRegistry} from "~src/registry/PermissionedRegistry.sol";
 import {UserRegistry} from "~src/registry/UserRegistry.sol";
 import {LibLabel} from "~src/utils/LibLabel.sol";
 import {UniversalHelper} from "~src/universalResolver/UniversalHelper.sol";
-import {V2Fixture} from "~test/fixtures/V2Fixture.sol";
+import {MigrationControllerFixture} from "~test/fixtures/MigrationControllerFixture.sol";
 
-contract UniversalHelperTest is V2Fixture {
-    address lockedMigrationController = makeAddr("LockedMigrationController");
+contract UniversalHelperTest is MigrationControllerFixture {
     address userRegistryImpl;
+    address wrapperRegistryImpl;
+    address ogWrapperRegistryImpl;
+    VerifiableFactory ogVerifiableFactory;
+    MockLockedMigrationController lockedMigrationController;
     UniversalHelper universalHelper;
 
     function setUp() external {
-        deployV2Fixture();
+        deployMigrationControllerFixture();
 
         userRegistryImpl = address(
-            new UserRegistry(labelStore, boxedRenderer, address(contractNamer))
+            new UserRegistry(
+                labelStore,
+                address(contractNamer),
+                registryUpgradeSet,
+                new address[](0),
+                boxedRenderer
+            )
         );
 
+        wrapperRegistryImpl = address(new MockWrapperRegistry());
+
         trustedRegistrySet.approve(userRegistryImpl, true);
+        trustedRegistrySet.approve(wrapperRegistryImpl, true);
+
+        ogVerifiableFactory = new VerifiableFactory();
+        ogWrapperRegistryImpl = address(new MockWrapperRegistry());
+
+        lockedMigrationController = new MockLockedMigrationController(
+            verifiableFactory,
+            wrapperRegistryImpl,
+            ogVerifiableFactory,
+            ogWrapperRegistryImpl
+        );
 
         universalHelper = new UniversalHelper(
             rootRegistry,
             verifiableFactory,
             trustedRegistrySet,
-            lockedMigrationController,
+            address(lockedMigrationController),
+            ogVerifiableFactory,
+            ogWrapperRegistryImpl,
             contractNamer
         );
     }
@@ -157,7 +184,12 @@ contract UniversalHelperTest is V2Fixture {
     function test_findWrapperRegistry_ethDescendant() external view {
         bytes memory name = NameCoder.encode("a.b.c.test.eth");
         (address addr, ) =
-            WrapperRegistryLib.computeAddress(verifiableFactory, lockedMigrationController, name, 0);
+            WrapperRegistryLib.computeAddress(
+                verifiableFactory,
+                address(lockedMigrationController),
+                name,
+                0
+            );
         assertEq(address(universalHelper.findWrapperRegistry(name)), addr);
     }
 
@@ -165,25 +197,64 @@ contract UniversalHelperTest is V2Fixture {
     // Verification Functions
     ////////////////////////////////////////////////////////////////////////
 
-    function test_isTrustedRegistry() external {
+    function test_isTrustedRegistry_deployment() external view {
         assertTrue(universalHelper.isTrustedRegistry(rootRegistry), "root");
         assertTrue(universalHelper.isTrustedRegistry(ethRegistry), "eth");
+    }
 
+    function test_isTrustedRegistry_perm() external {
         PermissionedRegistry permAdhoc =
             new PermissionedRegistry(labelStore, address(this), EACBaseRolesLib.ALL_ROLES);
-        assertFalse(universalHelper.isTrustedRegistry(permAdhoc), "perm:adhoc");
-
+        assertFalse(universalHelper.isTrustedRegistry(permAdhoc), "adhoc");
         assertFalse(
             universalHelper.isTrustedRegistry(
                 IRegistry(verifiableFactory.deployProxy(address(permAdhoc), 0, ""))
             ),
-            "perm:verified"
+            "vf"
         );
+    }
 
-        UserRegistry userAdhoc = new UserRegistry(labelStore, boxedRenderer, address(contractNamer));
-        assertFalse(universalHelper.isTrustedRegistry(userAdhoc), "user:adhoc");
+    function test_isTrustedRegistry_user() external {
+        UserRegistry userAdhoc =
+            new UserRegistry(
+                labelStore,
+                address(contractNamer),
+                registryUpgradeSet,
+                new address[](0),
+                boxedRenderer
+            );
+        assertFalse(universalHelper.isTrustedRegistry(userAdhoc), "adhoc");
+        assertTrue(universalHelper.isTrustedRegistry(_deployUserRegistry()), "vf");
+    }
 
-        assertTrue(universalHelper.isTrustedRegistry(_deployUserRegistry()), "user:verified:before");
+    function test_isTrustedRegistry_wrap() external {
+        assertTrue(
+            universalHelper.isTrustedRegistry(
+                IRegistry(verifiableFactory.deployProxy(wrapperRegistryImpl, 0, ""))
+            ),
+            "adhoc"
+        );
+        assertTrue(
+            universalHelper.isTrustedRegistry(
+                IRegistry(lockedMigrationController.deploy(NameCoder.encode("test.eth")))
+            ),
+            "lmc"
+        );
+    }
+
+    function test_isTrustedRegistry_og() external {
+        assertTrue(
+            universalHelper.isTrustedRegistry(
+                IRegistry(ogVerifiableFactory.deployProxy(ogWrapperRegistryImpl, 0, ""))
+            ),
+            "adhoc"
+        );
+        assertTrue(
+            universalHelper.isTrustedRegistry(
+                IRegistry(lockedMigrationController.deployOG(NameCoder.encode("test.eth")))
+            ),
+            "lmc"
+        );
     }
 
     function test_findTrustedRegistry_dne() external view {
@@ -357,5 +428,36 @@ contract UniversalHelperTest is V2Fixture {
                     abi.encodeCall(IEACGrantInitializable.initialize, (grants))
                 )
             );
+    }
+}
+
+
+contract MockWrapperRegistry is ERC165 {
+    function supportsInterface(bytes4 interfaceId) public view override returns (bool) {
+        return
+            type(IWrapperRegistry).interfaceId == interfaceId ||
+            super.supportsInterface(interfaceId);
+    }
+}
+
+
+contract MockLockedMigrationController {
+    VerifiableFactory immutable VF;
+    address immutable IMPL;
+    VerifiableFactory immutable OG_VF;
+    address immutable OG_IMPL;
+    constructor(VerifiableFactory vf, address impl, VerifiableFactory ogVF, address ogImpl) {
+        VF = vf;
+        IMPL = impl;
+        OG_VF = ogVF;
+        OG_IMPL = ogImpl;
+    }
+
+    function deploy(bytes memory name) external returns (address) {
+        return VF.deployProxy(IMPL, uint256(NameCoder.namehash(name, 0)), "");
+    }
+
+    function deployOG(bytes memory name) external returns (address) {
+        return OG_VF.deployProxy(OG_IMPL, uint256(NameCoder.namehash(name, 0)), "");
     }
 }

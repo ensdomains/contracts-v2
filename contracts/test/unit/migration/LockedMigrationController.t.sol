@@ -42,39 +42,47 @@ import {IWrapperRegistry} from "~src/registry/interfaces/IWrapperRegistry.sol";
 import {
     IWrapperRegistryInitializable
 } from "~src/registry/interfaces/IWrapperRegistryInitializable.sol";
+import {UpgradeablePermissionedRegistry} from "~src/registry/UpgradeablePermissionedRegistry.sol";
 import {WrapperRegistry} from "~src/registry/WrapperRegistry.sol";
 import {IRegistryEvents} from "~src/registry/interfaces/IRegistryEvents.sol";
 import {PublicResolverV2} from "~src/resolver/PublicResolverV2.sol";
 import {UniversalHelper} from "~src/universalResolver/UniversalHelper.sol";
 import {MockUpgradeable} from "~test/mocks/MockUpgradeable.sol";
 import {MigrationControllerFixture} from "~test/fixtures/MigrationControllerFixture.sol";
+import {RegistryStorageLayout} from "~test/unit/registry/RegistryStorageLayout.sol";
 
 contract LockedMigrationControllerTest is MigrationControllerFixture {
     LockedMigrationController migrationController;
     PublicResolverV2 publicResolver;
     WrapperRegistry wrapperRegistryImpl;
     UniversalHelper universalHelper;
+    WrapperRegistry wrapperRegistryImplV2;
 
     function setUp() external {
         deployMigrationControllerFixture();
 
         publicResolver = new PublicResolverV2(nameWrapper, rootRegistry, contractNamer);
 
+        WrapperRegistry.ConstructorArgs memory ca;
+        ca.nameWrapper = nameWrapper;
+        ca.graveyard = address(graveyard);
+        ca.verifiableFactory = verifiableFactory;
+        ca.publicResolverSet = publicResolverSet;
+        ca.publicResolver = address(publicResolver);
+        ca.labelStore = labelStore;
+        ca.namer = address(this);
+        ca.upgradeSet = registryUpgradeSet;
+        ca.uriRenderer = boxedRenderer;
+        ca.ensV1Resolver = address(ensV1Resolver);
+
         vm.expectEmit();
         emit IRegistryEvents.RegistryCreated();
-        wrapperRegistryImpl = new WrapperRegistry(
-            nameWrapper,
-            address(graveyard),
-            verifiableFactory,
-            address(ensV1Resolver),
-            registryUpgradeSet,
-            labelStore,
-            boxedRenderer,
-            publicResolverSet,
-            address(publicResolver),
-            address(this) // namer
-        );
+        wrapperRegistryImpl = new WrapperRegistry(ca);
         trustedRegistrySet.approve(address(wrapperRegistryImpl), true);
+
+        ca.upgradeable = new address[](1);
+        ca.upgradeable[0] = address(wrapperRegistryImpl);
+        wrapperRegistryImplV2 = new WrapperRegistry(ca);
 
         migrationController = new LockedMigrationController(
             nameWrapper,
@@ -97,6 +105,8 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
             verifiableFactory,
             trustedRegistrySet,
             address(migrationController),
+            IVerifiableFactory(address(0)),
+            address(0),
             contractNamer
         );
     }
@@ -185,18 +195,27 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
         );
     }
 
+    function test_storageLayout() external {
+        WrapperRegistry registry = _migratedWrapperRegistry();
+        assertEq(
+            vm.load(address(registry), bytes32(RegistryStorageLayout.SLOT_PERMREG_PARENT_REGISTRY)),
+            bytes32(abi.encode(ethRegistry)),
+            "_parentRegistry"
+        );
+        assertEq(
+            vm.load(address(registry), bytes32(RegistryStorageLayout.SLOT_WRAPREG_NODE)),
+            registry.getWrappedNode(),
+            "_node"
+        );
+    }
+
     function test_implementationIsNameable() external view {
         assertTrue(wrapperRegistryImpl.isContractNamer(address(this)));
     }
 
-    function test_adhocInitialize_root() external {
-        vm.expectRevert(abi.encodeWithSelector(NameCoder.LabelIsEmpty.selector));
-        verifiableFactory.deployProxy(
-            address(wrapperRegistryImpl),
-            0,
-            abi.encodeCall(IWrapperRegistryInitializable.initialize, (bytes32(0), ethRegistry))
-        );
-    }
+    ////////////////////////////////////////////////////////////////////////
+    // Adhoc Use
+    ////////////////////////////////////////////////////////////////////////
 
     function test_adhocInitialize_notWrapped() external {
         bytes32 node = bytes32(uint256(1));
@@ -216,6 +235,15 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
             address(wrapperRegistryImpl),
             0,
             abi.encodeCall(IWrapperRegistryInitializable.initialize, (node, ethRegistry))
+        );
+    }
+
+    function test_adhocInitialize_root() external {
+        vm.expectRevert(abi.encodeWithSelector(NameCoder.LabelIsEmpty.selector));
+        verifiableFactory.deployProxy(
+            address(wrapperRegistryImpl),
+            0,
+            abi.encodeCall(IWrapperRegistryInitializable.initialize, (bytes32(0), ethRegistry))
         );
     }
 
@@ -258,6 +286,10 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
         );
     }
 
+    ////////////////////////////////////////////////////////////////////////
+    // Upgrades
+    ////////////////////////////////////////////////////////////////////////
+
     function test_canUpgradeFrom_rejectsAll() external view {
         assertFalse(wrapperRegistryImpl.canUpgradeFrom(address(0)), "zero");
         assertFalse(wrapperRegistryImpl.canUpgradeFrom(address(wrapperRegistryImpl)), "self");
@@ -266,9 +298,9 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
     function test_upgradeToAndCall_rejectsAll() external {
         bytes memory name = registerWrappedETH2LD(testLabel, CANNOT_UNWRAP);
         MockUpgradeable impl = new MockUpgradeable();
-        MockUpgradeable c = MockUpgradeable(verifiableFactory.deployProxy(address(impl), 0, ""));
-        c.setUpgradeFrom(address(impl), true);
-        c.setUpgradeTo(address(wrapperRegistryImpl), true);
+        MockUpgradeable proxy = MockUpgradeable(verifiableFactory.deployProxy(address(impl), 0, ""));
+        proxy.setUpgradeFrom(address(impl), true);
+        proxy.setUpgradeTo(address(wrapperRegistryImpl), true);
         vm.expectRevert(
             abi.encodeWithSelector(
                 IUUPSProxy.InvalidUpgradeTarget.selector,
@@ -276,7 +308,7 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
                 wrapperRegistryImpl
             )
         );
-        c.upgradeToAndCall(
+        proxy.upgradeToAndCall(
             address(wrapperRegistryImpl),
             abi.encodeCall(
                 IWrapperRegistryInitializable.initialize,
@@ -286,18 +318,21 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
     }
 
     function test_upgradeToAndCall_revertsForUnapprovedTarget() external {
-        WrapperRegistry registry = _migrateAndGetWrapperRegistry();
+        WrapperRegistry registry = _migratedWrapperRegistry();
         MockUpgradeable impl = new MockUpgradeable();
         impl.setUpgradeFrom(address(wrapperRegistryImpl), true);
         vm.expectRevert(
-            abi.encodeWithSelector(IWrapperRegistry.UpgradeTargetNotApproved.selector, impl)
+            abi.encodeWithSelector(
+                UpgradeablePermissionedRegistry.UpgradeTargetNotApproved.selector,
+                impl
+            )
         );
         vm.prank(testOwner);
         registry.upgradeToAndCall(address(impl), "");
     }
 
     function test_upgradeToAndCall_allowsApprovedTarget() external {
-        WrapperRegistry registry = _migrateAndGetWrapperRegistry();
+        WrapperRegistry registry = _migratedWrapperRegistry();
         MockUpgradeable impl = new MockUpgradeable();
         impl.setUpgradeFrom(address(wrapperRegistryImpl), true);
         registryUpgradeSet.approve(address(impl), true);
@@ -308,7 +343,7 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
     }
 
     function test_upgradeToAndCall_requiresUpgradeRole() external {
-        WrapperRegistry registry = _migrateAndGetWrapperRegistry();
+        WrapperRegistry registry = _migratedWrapperRegistry();
         MockUpgradeable impl = new MockUpgradeable();
         impl.setUpgradeFrom(address(wrapperRegistryImpl), true);
         registryUpgradeSet.approve(address(impl), true);
@@ -324,6 +359,10 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
         vm.prank(actor);
         registry.upgradeToAndCall(address(impl), "");
     }
+
+    ////////////////////////////////////////////////////////////////////////
+    // Migration Components
+    ////////////////////////////////////////////////////////////////////////
 
     function test_MIN_DATA_SIZE() external pure {
         LibMigration.Data memory md;
@@ -525,6 +564,10 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
         assertTrue(ethRegistry.hasRoles(tokenIdV1, RegistryRolesLib.ROLE_WAS_RESERVED, testOwner));
     }
 
+    ////////////////////////////////////////////////////////////////////////
+    // Migration Cases
+    ////////////////////////////////////////////////////////////////////////
+
     function test_migrate() external {
         bytes memory name = registerWrappedETH2LD(testLabel, CANNOT_UNWRAP);
         checkResolution(name, address(ensV2Resolver), address(ensV1Resolver));
@@ -552,6 +595,10 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
         vm.expectEmit();
         emit IRegistryEvents.RegistryCreated();
         vm.expectEmit();
+        emit IRegistryEvents.ParentUpdated(ethRegistry, testLabel, address(0));
+        vm.expectEmit();
+        emit IRegistryEvents.URIUpdated("", address(boxedRenderer), address(0));
+        vm.expectEmit();
         emit IEnhancedAccessControl.EACRolesChanged(
             0 /*ROOT_RESOURCE*/,
             virtualOwner,
@@ -565,8 +612,6 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
             RegistryRolesLib.ROLE_CAN_NAME |
             RegistryRolesLib.ROLE_CAN_NAME_ADMIN
         );
-        vm.expectEmit();
-        emit IRegistryEvents.URIUpdated("", address(boxedRenderer), address(0));
         // emit Initializable.Initialized()
         vm.expectEmit();
         emit IVerifiableFactory.ProxyDeployed(
@@ -585,7 +630,13 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
             address(migrationController)
         );
         vm.expectEmit();
-        emit IERC1155.TransferSingle(address(migrationController), address(0), md.owner, tokenId, 1);
+        emit IRegistryEvents.SubregistryUpdated(
+            tokenId,
+            IRegistry(expectedRegistry),
+            address(migrationController)
+        );
+        vm.expectEmit();
+        emit IRegistryEvents.ResolverUpdated(tokenId, md.resolver, address(migrationController));
         vm.expectEmit();
         emit IPermissionedRegistry.TokenResource(tokenId, tokenId);
         vm.expectEmit();
@@ -599,13 +650,7 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
             RegistryRolesLib.ROLE_WAS_RESERVED
         );
         vm.expectEmit();
-        emit IRegistryEvents.SubregistryUpdated(
-            tokenId,
-            IRegistry(expectedRegistry),
-            address(migrationController)
-        );
-        vm.expectEmit();
-        emit IRegistryEvents.ResolverUpdated(tokenId, md.resolver, address(migrationController));
+        emit IERC1155.TransferSingle(address(migrationController), address(0), md.owner, tokenId, 1);
         vm.prank(testOwner);
         uint256 g = gasleft();
         nameWrapper.safeTransferFrom(
@@ -1251,7 +1296,7 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
         registry2.register(data3.label, testOwner, IRegistry(address(0)), address(0), 0, _soon());
 
         // check unmigrated 3LD child
-        vm.expectRevert(abi.encodeWithSelector(LibMigration.NameRequiresMigration.selector));
+        vm.expectRevert(abi.encodeWithSelector(IWrapperRegistry.NameRequiresMigration.selector));
         vm.prank(friend);
         registry2.register(
             NameCoder.firstLabel(name3unmigrated),
@@ -1326,7 +1371,7 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
         registry2.register(data3.label, testOwner, IRegistry(address(0)), address(0), 0, _soon());
 
         // check unmigrated 3LD child
-        vm.expectRevert(abi.encodeWithSelector(LibMigration.NameRequiresMigration.selector));
+        vm.expectRevert(abi.encodeWithSelector(IWrapperRegistry.NameRequiresMigration.selector));
         vm.prank(friend);
         registry2.register(
             NameCoder.firstLabel(name3unmigrated),
@@ -1387,7 +1432,7 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
             ),
             "testOwner has ROLE_REGISTRAR on registry2"
         );
-        vm.expectRevert(abi.encodeWithSelector(LibMigration.NameRequiresMigration.selector));
+        vm.expectRevert(abi.encodeWithSelector(IWrapperRegistry.NameRequiresMigration.selector));
         vm.prank(testOwner);
         registry2.register("sub", testOwner, IRegistry(address(0)), address(0), 0, _soon());
 
@@ -1470,12 +1515,11 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
         IWrapperRegistry registry2 =
             IWrapperRegistry(address(ethRegistry.getSubregistry(data2.label)));
 
-        // abandoned orphan must not lock the label forever — guard treats the empty
-        // v1 record as relinquishment and allows fresh registration in v2
+        // abandoned orphan cannot be registered
+        // cannot be rewrapped because parent is migrated
+        vm.expectRevert(abi.encodeWithSelector(IWrapperRegistry.NameRequiresMigration.selector));
         vm.prank(testOwner);
-        uint256 tokenId =
-            registry2.register("sub", testOwner, IRegistry(address(0)), address(0), 0, _soon());
-        assertEq(registry2.ownerOf(tokenId), testOwner, "label registered to new owner");
+        registry2.register("sub", testOwner, IRegistry(address(0)), address(0), 0, _soon());
     }
 
     function test_migrate_frozenTokenApproval() external {
@@ -1528,7 +1572,7 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
         assertTrue(canTransfer, "findEmancipatedToken:canTransfer");
     }
 
-    function _migrateAndGetWrapperRegistry() internal returns (WrapperRegistry) {
+    function _migratedWrapperRegistry() internal returns (WrapperRegistry) {
         bytes memory name = registerWrappedETH2LD(testLabel, CANNOT_UNWRAP);
         LibMigration.Data memory md = _lockedData(name);
         vm.prank(testOwner);

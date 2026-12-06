@@ -25,7 +25,7 @@ contract UniversalHelper is DelegatedContractNamer {
     /// @notice ENSv2 root registry.
     IPermissionedRegistry public immutable ROOT_REGISTRY;
 
-    /// @notice The shared factory for verifiable deployments.
+    /// @notice The latest shared factory for verifiable deployments.
     IVerifiableFactory public immutable VERIFIABLE_FACTORY;
 
     /// @notice Set of trusted registry contracts and implementations.
@@ -34,20 +34,30 @@ contract UniversalHelper is DelegatedContractNamer {
     /// @notice Address of "eth" deployer for `WrapperRegistry`.
     address public immutable ETH_WRAPPER_DEPLOYER;
 
+    /// @notice The original shared factory for verifiable deployments (optional).
+    IVerifiableFactory public immutable OG_VERIFIABLE_FACTORY;
+
+    /// @notice The original `WrapperRegistry` implementation (deployed via `OG_VERIFIABLE_FACTORY`).
+    address public immutable OG_WRAPPER_REGISTRY_IMPL;
+
     ////////////////////////////////////////////////////////////////////////
     // Initialization
     ////////////////////////////////////////////////////////////////////////
 
     /// @param rootRegistry The root registry.
-    /// @param verifiableFactory The VerifiableFactory.
+    /// @param verifiableFactory The latest `VerifiableFactory`.
     /// @param trustedRegistrySet Set of trusted registry contracts and implementations.
     /// @param ethWrapperDeployer Address of "eth" deployer for `WrapperRegistry`.
+    /// @param ogVerifiableFactory The original `VerifiableFactory`.
+    /// @param ogWrapperRegistryImpl The original `WrapperRegistryImpl`.
     /// @param contractNamer Delegated contract namer.
     constructor(
         IPermissionedRegistry rootRegistry,
         IVerifiableFactory verifiableFactory,
         IAddressSet trustedRegistrySet,
         address ethWrapperDeployer,
+        IVerifiableFactory ogVerifiableFactory,
+        address ogWrapperRegistryImpl,
         IContractNamer contractNamer
     )
         DelegatedContractNamer(contractNamer)
@@ -56,6 +66,8 @@ contract UniversalHelper is DelegatedContractNamer {
         VERIFIABLE_FACTORY = verifiableFactory;
         TRUSTED_REGISTRY_SET = trustedRegistrySet;
         ETH_WRAPPER_DEPLOYER = ethWrapperDeployer;
+        OG_VERIFIABLE_FACTORY = ogVerifiableFactory;
+        OG_WRAPPER_REGISTRY_IMPL = ogWrapperRegistryImpl;
     }
 
     ////////////////////////////////////////////////////////////////////////
@@ -193,9 +205,7 @@ contract UniversalHelper is DelegatedContractNamer {
     /// @param name The DNS-encoded name.
     /// @return The expected wrapper registry (may not exist).
     function findWrapperRegistry(bytes calldata name) external view returns (IWrapperRegistry) {
-        (address addr, ) =
-            WrapperRegistryLib.computeAddress(VERIFIABLE_FACTORY, ETH_WRAPPER_DEPLOYER, name, 0);
-        return IWrapperRegistry(addr);
+        return IWrapperRegistry(_wrapperAddress(name, 0));
     }
 
     /// @notice Determine if registry implementation is trusted.  Does not check ancestory.
@@ -210,9 +220,13 @@ contract UniversalHelper is DelegatedContractNamer {
         }
         try VERIFIABLE_FACTORY.verifyContract(address(registry)) returns (address impl) {
             return TRUSTED_REGISTRY_SET.includes(impl); // trusted implementation
-        } catch {
-            return false;
+        } catch {}
+        if (address(OG_VERIFIABLE_FACTORY) != address(0)) {
+            try OG_VERIFIABLE_FACTORY.verifyContract(address(registry)) returns (address impl) {
+                return impl == OG_WRAPPER_REGISTRY_IMPL; // og implementation
+            } catch {}
         }
+        return false;
     }
 
     /// @notice Determine if registry is emancipated.  Does not check ancestory.
@@ -249,17 +263,11 @@ contract UniversalHelper is DelegatedContractNamer {
             name,
             offset
         );
-        if (address(nearestWrapper) != address(0)) {
-            (address addr, ) =
-                WrapperRegistryLib.computeAddress(
-                    VERIFIABLE_FACTORY,
-                    ETH_WRAPPER_DEPLOYER,
-                    name,
-                    wrapperOffset
-                );
-            if (address(nearestWrapper) != address(addr)) {
-                delete registry;
-            }
+        if (
+            address(nearestWrapper) != address(0) &&
+            address(nearestWrapper) != _wrapperAddress(name, wrapperOffset)
+        ) {
+            delete registry;
         }
     }
 
@@ -300,6 +308,30 @@ contract UniversalHelper is DelegatedContractNamer {
                     delete registry;
                 }
             }
+        }
+    }
+
+    /// @dev Compute the address for the wrapper registry.
+    function _wrapperAddress(bytes memory name, uint256 offset)
+        internal
+        view
+        returns (address addr)
+    {
+        if (address(OG_VERIFIABLE_FACTORY) != address(0)) {
+            (addr, ) = WrapperRegistryLib.computeAddress(
+                OG_VERIFIABLE_FACTORY,
+                ETH_WRAPPER_DEPLOYER,
+                name,
+                offset
+            );
+        }
+        if (addr.code.length == 0) {
+            (addr, ) = WrapperRegistryLib.computeAddress(
+                VERIFIABLE_FACTORY,
+                ETH_WRAPPER_DEPLOYER,
+                name,
+                offset
+            );
         }
     }
 }

@@ -62,7 +62,13 @@ import { Artifact_UpgradableUniversalResolverProxy } from "generated/artifacts/U
 import { isHCAOnlyDeployment } from "../deploy/hca/_helpers.js";
 import { config as rockethConfig } from "../rocketh/config.js";
 import { loadAndExecuteDeploymentsFromFilesWithConfig } from "../rocketh/environment.js";
-import { generateAddressMarkdown, isProxyArtifact } from "./addressDocs.js";
+import {
+  type BlockTimeLookup,
+  isProxyArtifact,
+  rpcBlockTimes,
+  writeNamespaceAddressTable,
+  writeNetworkAddressPages,
+} from "./addressDocs.js";
 import {
   addressLabels,
   type ContractControl,
@@ -96,6 +102,7 @@ import {
 } from "./migrations/fixture.js";
 import { ACTOR_ALIASES, bufferedGas } from "./migrations/fixture/config.js";
 import { isLogSpanRefusal } from "./migrations/logSpanRefusal.js";
+import { PINNED_MOCK_TOKENS } from "./pinnedMockTokens.js";
 import {
   briefError,
   ONE_CALL_PER_BATCH,
@@ -2243,6 +2250,7 @@ const V1_HANDOFF_CONTROLLERS: Record<
   BaseRegistrarImplementation: [
     "ETHRenewerV1",
     "Graveyard",
+    "GraveyardRepairer",
     "TestnetV1PremigrationRegistrar",
   ],
   ReverseRegistrar: [
@@ -7708,6 +7716,67 @@ async function deployV1(opts: DeployV1Options) {
   return env;
 }
 
+/// Writes the address pages of a persisted deploy. A deploy into the network's
+/// canonical namespace inside the canonical tree writes both of the network's
+/// pages: the published one, named after the network, and the table beside its
+/// records. Any other deploy — a `-fork` rehearsal, a `-clean-` run, a custom
+/// `--deployment-network`, or a scratch deployments directory — writes only the
+/// table beside its own records, so it never overwrites the network's published
+/// addresses with throwaway ones.
+async function writeDeploymentAddressPages(args: {
+  opts: DeployV2Options;
+  deploymentsDir: string;
+  deploymentNetwork: string;
+  environment: string;
+  blockTimes: BlockTimeLookup;
+}) {
+  const { opts, deploymentsDir, deploymentNetwork, blockTimes } = args;
+  if (
+    deploymentsDir === resolve(DEFAULT_DEPLOYMENTS_DIR) &&
+    deploymentNetwork === opts.network
+  ) {
+    const paths = await writeNetworkAddressPages({
+      deploymentsDir,
+      network: deploymentNetwork,
+      blockTimes,
+    });
+    console.log(`address pages: ${paths.join(", ")}`);
+    return;
+  }
+  // A clean testnet deploys its own v1 stack into a separate tree, and those
+  // addresses belong in the same table: given only the v2 half, a reader
+  // cannot reach the registry the migrated names actually live in. A run
+  // against an existing v1 has nothing extra to record.
+  const v1Namespace =
+    opts.v1DeploymentNetwork ??
+    (opts.deploymentNetwork ? args.environment : undefined);
+  const v1Root = opts.v1DeploymentsDir
+    ? resolve(opts.v1DeploymentsDir)
+    : join(deploymentsDir, "v1");
+  // Keyed on the run having deployed v1 itself, not on the two namespaces
+  // coinciding: a canonical deploy given an explicit `--deployment-network`
+  // also matches, and its v1 is the network's real one, not this run's.
+  const includesFreshV1 =
+    Boolean(opts.cleanTestnet) && v1Namespace !== undefined;
+  const path = await writeNamespaceAddressTable({
+    deploymentsDir,
+    namespace: deploymentNetwork,
+    blockTimes,
+    extraSections: includesFreshV1
+      ? [
+          {
+            title: "ENSv1 contracts (deployed by this testnet)",
+            deploymentsDir: v1Root,
+            namespace: v1Namespace,
+          },
+        ]
+      : undefined,
+  });
+  console.log(
+    `address pages: ${path} (namespace ${deploymentNetwork} in ${deploymentsDir} is not the canonical ${opts.network} deployment, so its published page is left alone)`,
+  );
+}
+
 export async function deployV2(opts: DeployV2Options) {
   const network = NETWORKS[opts.network];
   const deploymentNetwork = opts.deploymentNetwork ?? network.environment;
@@ -7745,6 +7814,10 @@ export async function deployV2(opts: DeployV2Options) {
 
   if (opts.fresh) {
     archiveExistingDeploymentNamespace(deploymentsDir, deploymentNetwork);
+  }
+  // Pinned mocks only exist on public testnets; mainnet wires real tokens.
+  if (chainId === sepolia.id) {
+    carryPinnedMockTokens(deploymentsDir, deploymentNetwork, chainId);
   }
   // The records' addresses before the run, to tell whether it deployed anything.
   const addressesBefore = new Map(
@@ -7811,68 +7884,23 @@ export async function deployV2(opts: DeployV2Options) {
     "StandaloneHCAImplementation",
   ]);
 
-  // Refresh the generated address table, but only for a deploy into the network's
-  // canonical namespace inside the canonical tree. The doc is named after the
-  // network while its contents come from the namespace, so generating it for any
-  // other namespace — a `-fork` rehearsal, a `-clean-` run, a custom
-  // `--deployment-network` — or from a scratch deployments directory overwrites the
-  // real network's published addresses with throwaway ones.
   if (persist) {
-    if (
-      deploymentsDir === resolve(DEFAULT_DEPLOYMENTS_DIR) &&
-      deploymentNetwork === opts.network
-    ) {
-      const docPath = await generateAddressMarkdown({
+    try {
+      await writeDeploymentAddressPages({
+        opts,
         deploymentsDir,
-        namespace: deploymentNetwork,
-        docName: opts.network,
+        deploymentNetwork,
+        environment: network.environment,
+        blockTimes: rpcBlockTimes(provider),
       });
-      console.log(`address docs: ${docPath}`);
-    } else {
-      console.log(
-        `address docs: skipped (namespace ${deploymentNetwork} in ${deploymentsDir} is not the canonical ${opts.network} deployment)`,
+    } catch (error) {
+      // Every contract is deployed and recorded by now, so a page that cannot be
+      // written, such as when the RPC refuses the reads of block times, must not
+      // stop the steps that follow the deploy.
+      console.warn(
+        `address pages: not written (${error instanceof Error ? error.message : error}); write them with \`bun run docs:addresses --network ${deploymentNetwork}\``,
       );
     }
-  }
-
-  // Every persisted deploy also carries its address table next to its own
-  // artifacts. A throwaway namespace never reaches the canonical docs above, so
-  // without this its addresses would live only in the individual artifact JSON.
-  if (persist) {
-    // A clean testnet deploys its own v1 stack into a separate tree, and those
-    // addresses belong in the same table: given only the v2 half, a reader
-    // cannot reach the registry the migrated names actually live in. A run
-    // against an existing v1 has nothing extra to record.
-    const v1Namespace =
-      opts.v1DeploymentNetwork ??
-      (opts.deploymentNetwork ? network.environment : undefined);
-    const v1Root = opts.v1DeploymentsDir
-      ? resolve(opts.v1DeploymentsDir)
-      : join(deploymentsDir, "v1");
-    // Keyed on the run having deployed v1 itself, not on the two namespaces
-    // coinciding: a canonical deploy given an explicit `--deployment-network`
-    // also matches, and its v1 is the network's real one, not this run's.
-    const includesFreshV1 =
-      Boolean(opts.cleanTestnet) && v1Namespace !== undefined;
-
-    const namespacePath = await generateAddressMarkdown({
-      deploymentsDir,
-      namespace: deploymentNetwork,
-      docName: deploymentNetwork,
-      outDir: join(deploymentsDir, deploymentNetwork),
-      fileName: "addresses",
-      generatedBy: "the deploy that wrote this namespace",
-      extraSections: includesFreshV1
-        ? [
-            {
-              title: "ENSv1 contracts (deployed by this testnet)",
-              deploymentsDir: v1Root,
-              namespace: v1Namespace,
-            },
-          ]
-        : undefined,
-    });
-    console.log(`deployment address table: ${namespacePath}`);
   }
 
   return env;
@@ -9987,11 +10015,17 @@ function readDeploymentDeployedAt(path: string): string | undefined {
 // Moves an existing deployment namespace aside so a fresh deployment can take
 // its place. The archive is suffixed with the archived deployment's date and an
 // auto-incrementing revision, e.g. `sepolia-20260525-r1`.
-function archiveExistingDeploymentNamespace(root: string, environment: string) {
+// A namespace that holds nothing but carried-over pinned mocks is not a
+// deployment, so it stays in place for the new run to reuse.
+export function archiveExistingDeploymentNamespace(
+  root: string,
+  environment: string,
+) {
   const path = join(root, environment);
   if (!existsSync(path)) return;
+  const pinned = new Set(PINNED_MOCK_TOKENS.map(({ name }) => `${name}.json`));
   const hasArtifacts = readdirSync(path).some(
-    (file) => file.endsWith(".json") || file === ".chain",
+    (file) => file.endsWith(".json") && !pinned.has(file),
   );
   if (!hasArtifacts) return;
   const deployedAt = readDeploymentDeployedAt(path) ?? new Date().toISOString();
@@ -10004,6 +10038,94 @@ function archiveExistingDeploymentNamespace(root: string, environment: string) {
   }
   renameSync(path, join(root, archive));
   console.log(`archived existing ${environment} deployment to ${archive}`);
+}
+
+/// The dated archives of a namespace on the given chain, newest first.
+function datedArchives(
+  root: string,
+  environment: string,
+  chainId: number,
+): string[] {
+  if (!existsSync(root)) return [];
+  const pattern = new RegExp(
+    `^${environment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-(\\d{8})-r(\\d+)$`,
+  );
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .flatMap((entry) => {
+      const match = pattern.exec(entry.name);
+      if (!match) return [];
+      const recorded = readDeploymentChainId(join(root, entry.name));
+      if (recorded !== undefined && recorded !== chainId) return [];
+      return [
+        { name: entry.name, stamp: match[1], revision: Number(match[2]) },
+      ];
+    })
+    .sort((a, b) =>
+      a.stamp === b.stamp
+        ? b.revision - a.revision
+        : b.stamp.localeCompare(a.stamp),
+    )
+    .map(({ name }) => name);
+}
+
+/// Copies each pinned mock that the namespace lacks from its newest dated archive
+/// that holds one. The deploy step decides whether the copied record is kept.
+/// Returns the names copied.
+export function carryPinnedMockTokens(
+  root: string,
+  environment: string,
+  chainId: number,
+): string[] {
+  const target = join(root, environment);
+  const archives = datedArchives(root, environment, chainId);
+  const carried: string[] = [];
+  for (const { name } of PINNED_MOCK_TOKENS) {
+    if (existsSync(join(target, `${name}.json`))) continue;
+    const archive = archives.find((candidate) =>
+      existsSync(join(root, candidate, `${name}.json`)),
+    );
+    if (!archive) continue;
+    const contents = readFileSync(join(root, archive, `${name}.json`), "utf-8");
+    let previous: { address?: string; buildInfoId?: string };
+    try {
+      previous = JSON.parse(contents) as typeof previous;
+    } catch {
+      continue;
+    }
+    if (!previous.address) continue;
+    mkdirSync(target, { recursive: true });
+    // rocketh won't load a populated namespace without `.chain`.
+    const chainFile = join(target, ".chain");
+    if (!existsSync(chainFile)) {
+      const archivedChainFile = join(root, archive, ".chain");
+      writeFileSync(
+        chainFile,
+        existsSync(archivedChainFile)
+          ? readFileSync(archivedChainFile)
+          : JSON.stringify({ chainId: String(chainId) }),
+      );
+    }
+    writeFileSync(join(target, `${name}.json`), contents);
+    if (previous.buildInfoId) {
+      const buildInfo = join(
+        root,
+        archive,
+        "build-info",
+        `${previous.buildInfoId}.json`,
+      );
+      if (existsSync(buildInfo)) {
+        mkdirSync(join(target, "build-info"), { recursive: true });
+        writeFileSync(
+          join(target, "build-info", `${previous.buildInfoId}.json`),
+          readFileSync(buildInfo),
+        );
+      }
+    }
+    carried.push(name);
+    console.log(`carried ${name} at ${previous.address} over from ${archive}`);
+  }
+  return carried;
 }
 
 // Minimal CLI option shapes. Commander hands us plain strings; the address and
