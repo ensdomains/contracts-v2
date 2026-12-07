@@ -266,13 +266,7 @@ contract StandaloneHCAFactoryTest is Test {
         hcaFactory.setImplementationApproval(address(swappingImplementation), true);
         address expected = _expectedAddress(owner, address(swappingImplementation), USER_SALT);
 
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                StandaloneHCAFactory.UnexpectedHCAImplementation.selector,
-                address(swappingImplementation),
-                address(otherImplementation)
-            )
-        );
+        vm.expectRevert(abi.encodeWithSelector(IVerifiableFactory.InitializationFailed.selector));
         hcaFactory.deploy(owner, address(swappingImplementation), USER_SALT);
 
         assertEq(expected.code.length, 0);
