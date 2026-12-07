@@ -8435,6 +8435,11 @@ export async function runForkFull(opts: RunForkFullOptions) {
           String(port),
           "--chain-id",
           String(chainId),
+          // The forked chains verify P-256 DNSSEC signatures through a precompile
+          // that Anvil leaves out unless told to run this hardfork. Without it,
+          // gasless DNS names resolve to nothing on the fork.
+          "--hardfork",
+          "osaka",
           // A rehearsal reads far more state than a provider plan is sized for, in
           // bursts. Anvil's default retry budget turns the first sustained rate
           // limit into a failed read and kills the run, so it waits instead.

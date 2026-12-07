@@ -1335,7 +1335,8 @@ bun run migration -- fork full --network sepolia --csv-file ./csv-data/ens-regis
   [--require-full-coverage] [--resolution-names <comma-separated>]
 ```
 
-Spawns a local Anvil fork of the network RPC (default port 8547 sepolia / 8548 mainnet), impersonates
+Spawns a local Anvil fork of the network RPC (default port 8547 sepolia / 8548 mainnet) on the Osaka
+hardfork, which gasless DNS names need to verify their P-256 DNSSEC signatures, impersonates
 the deployer, owner, v1 owner, URP admins, and BatchRegistrar owner, and runs phases 1–8 in order with
 smoke checks interleaved (phase 8 only when the owner is not the deployer):
 
