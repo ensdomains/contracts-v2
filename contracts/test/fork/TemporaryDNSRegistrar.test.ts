@@ -74,43 +74,53 @@ async function fixture() {
 const loadFixture = () => connection.networkHelpers.loadFixture(fixture);
 
 describe("TemporaryDNSRegistrar", () => {
-  it("syncTLD()", async () => {
-    const F = await loadFixture();
+  describe("syncTLD()", () => {
+    it("com", async () => {
+      const F = await loadFixture();
 
-    const tld = "com";
-    const account = F.namedAccounts.DAO_WALLET;
+      const tld = "com";
 
-    // current state
-    await expect(
-      F.RootRegistry.read.getStatus([idFromLabel(tld)]),
-      "reserved",
-    ).resolves.toStrictEqual(STATUS.RESERVED);
+      // current state
+      await expect(
+        F.RootRegistry.read.getStatus([idFromLabel(tld)]),
+        "reserved",
+      ).resolves.toStrictEqual(STATUS.RESERVED);
 
-    // sync: reserved => registered + update resolver
-    await F.TemporaryDNSRegistrar.write.syncTLD([tld]);
-    await expect(
-      F.RootRegistry.read.getStatus([idFromLabel(tld)]),
-      "registered",
-    ).resolves.toStrictEqual(STATUS.REGISTERED);
-    await expect(
-      F.RootRegistry.read.getResolver([tld]),
-      "set resolver",
-    ).resolves.toStrictEqual(F.DNSTLDResolver.address);
+      // sync: reserved => registered + update resolver
+      await F.TemporaryDNSRegistrar.write.syncTLD([tld]);
+      await expect(
+        F.RootRegistry.read.getStatus([idFromLabel(tld)]),
+        "registered",
+      ).resolves.toStrictEqual(STATUS.REGISTERED);
+      await expect(
+        F.RootRegistry.read.getResolver([tld]),
+        "set resolver",
+      ).resolves.toStrictEqual(F.DNSTLDResolver.address);
 
-    // change default resolver
-    await F.TemporaryDNSRegistrar.write.setDefaultResolver([zeroAddress], {
-      account,
+      // change default resolver
+      await F.TemporaryDNSRegistrar.write.setDefaultResolver([zeroAddress], {
+        account: F.namedAccounts.DAO_WALLET,
+      });
+
+      // sync: update resolver
+      await F.TemporaryDNSRegistrar.write.syncTLD([tld]);
+      await expect(
+        F.RootRegistry.read.getResolver([tld]),
+        "updated resolver",
+      ).resolves.toStrictEqual(zeroAddress);
     });
 
-    // sync: update resolver
-    await F.TemporaryDNSRegistrar.write.syncTLD([tld]);
-    await expect(
-      F.RootRegistry.read.getResolver([tld]),
-      "updated resolver",
-    ).resolves.toStrictEqual(zeroAddress);
+    for (const tld of ["eth", "reverse", "__dne"]) {
+      it(tld, async () => {
+        const F = await loadFixture();
+        await expect(F.TemporaryDNSRegistrar.write.syncTLD([tld]))
+          .toBeRevertedWithCustomError("TLDNotPublic")
+          .withArgs([tld]);
+      });
+    }
   });
 
-  describe("resolve", () => {
+  describe("resolve()", () => {
     for (const kp of KNOWN_DNS) {
       it(kp.name, async () => {
         const F = await loadFixture();
