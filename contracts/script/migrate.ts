@@ -193,6 +193,7 @@ import {
   V1_REGISTRATION_DURATION,
   V2_REGISTRATION_DURATION,
   waitForCommitmentAge,
+  readContractAtBlock,
   waitForSuccessfulReceipt,
   DEFAULT_DEPLOYMENTS_DIR,
   errorMessageChain,
@@ -2147,7 +2148,7 @@ async function sendOwnerGatedWrite(opts: {
   privateKey?: `0x${string}`;
   impersonateOwner?: boolean;
   calldataOnly?: boolean;
-}): Promise<void> {
+}): Promise<bigint | undefined> {
   const data = encodeFunctionData({
     abi: opts.target.abi,
     functionName: opts.functionName,
@@ -2173,7 +2174,8 @@ async function sendOwnerGatedWrite(opts: {
     functionName: opts.functionName,
     args: opts.args,
   });
-  await waitForSuccessfulReceipt(opts.client, hash, opts.receiptLabel);
+  return (await waitForSuccessfulReceipt(opts.client, hash, opts.receiptLabel))
+    .blockNumber;
 }
 
 // Send an admin-gated write where the authorized account is supplied directly
@@ -2191,7 +2193,7 @@ async function sendAdminWrite(opts: {
   privateKey?: `0x${string}`;
   impersonateAccount?: Address;
   calldataOnly?: boolean;
-}): Promise<void> {
+}): Promise<bigint | undefined> {
   const data = encodeFunctionData({
     abi: opts.target.abi,
     functionName: opts.functionName,
@@ -2220,7 +2222,8 @@ async function sendAdminWrite(opts: {
     functionName: opts.functionName,
     args: opts.args,
   });
-  await waitForSuccessfulReceipt(opts.client, hash, opts.receiptLabel);
+  return (await waitForSuccessfulReceipt(opts.client, hash, opts.receiptLabel))
+    .blockNumber;
 }
 
 // v1-side controllers able to mint `.eth` registrations, removed by the freeze.
@@ -3147,7 +3150,7 @@ async function setV1RegistrarController(opts: {
   const functionName = opts.enabled
     ? route.addFunctionName
     : route.removeFunctionName;
-  await sendOwnerGatedWrite({
+  const minedIn = await sendOwnerGatedWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -3164,12 +3167,16 @@ async function setV1RegistrarController(opts: {
   });
   if (opts.calldataOnly) return;
 
-  const updated = (await client.readContract({
-    address: baseRegistrar.address,
-    abi: baseRegistrar.abi,
-    functionName: "controllers",
-    args: [opts.controller],
-  })) as boolean;
+  const updated = await readContractAtBlock<boolean>(
+    client,
+    {
+      address: baseRegistrar.address,
+      abi: baseRegistrar.abi,
+      functionName: "controllers",
+      args: [opts.controller],
+    },
+    minedIn,
+  );
   console.log(
     `${opts.label} v1 registrar controller enabled after phase: ${updated}`,
   );
@@ -3330,17 +3337,21 @@ async function reclaimV1RegistrarOwnership(opts: {
     functionName: "transferRegistrarOwnership",
     args: [opts.v1Owner],
   });
-  await waitForSuccessfulReceipt(
+  const { blockNumber: minedIn } = await waitForSuccessfulReceipt(
     client,
     hash,
     "reclaim v1 BaseRegistrar ownership to v1 owner",
   );
 
-  const updatedOwner = (await client.readContract({
-    address: baseRegistrar.address,
-    abi: baseRegistrar.abi,
-    functionName: "owner",
-  })) as Address;
+  const updatedOwner = await readContractAtBlock<Address>(
+    client,
+    {
+      address: baseRegistrar.address,
+      abi: baseRegistrar.abi,
+      functionName: "owner",
+    },
+    minedIn,
+  );
   if (!sameAddress(updatedOwner, opts.v1Owner)) {
     throw new Error(
       `v1 BaseRegistrar ownership reclaim failed; owner is ${updatedOwner}`,
@@ -3424,7 +3435,7 @@ export async function activateV1RenewerAndTransferOwnership(opts: {
     registrarSecurityController,
     owner: currentOwner,
   });
-  await sendOwnerGatedWrite({
+  const minedIn = await sendOwnerGatedWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -3441,11 +3452,15 @@ export async function activateV1RenewerAndTransferOwnership(opts: {
   });
   if (opts.calldataOnly) return;
 
-  const updatedOwner = (await client.readContract({
-    address: baseRegistrar.address,
-    abi: baseRegistrar.abi,
-    functionName: "owner",
-  })) as Address;
+  const updatedOwner = await readContractAtBlock<Address>(
+    client,
+    {
+      address: baseRegistrar.address,
+      abi: baseRegistrar.abi,
+      functionName: "owner",
+    },
+    minedIn,
+  );
   console.log(`v1 BaseRegistrar owner after phase: ${updatedOwner}`);
   if (!sameAddress(updatedOwner, ethRenewerV1)) {
     throw new Error(`unexpected v1 BaseRegistrar owner: ${updatedOwner}`);
@@ -6428,7 +6443,7 @@ export async function setEthParent(opts: {
     );
   }
 
-  await sendAdminWrite({
+  const minedIn = await sendAdminWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -6440,11 +6455,15 @@ export async function setEthParent(opts: {
     privateKey: opts.privateKey,
     impersonateAccount: opts.impersonateAccount,
   });
-  const [newParent, newLabel] = (await client.readContract({
-    address: ethRegistry.address,
-    abi: ethRegistry.abi,
-    functionName: "getParent",
-  })) as [Address, string];
+  const [newParent, newLabel] = await readContractAtBlock<[Address, string]>(
+    client,
+    {
+      address: ethRegistry.address,
+      abi: ethRegistry.abi,
+      functionName: "getParent",
+    },
+    minedIn,
+  );
   if (!sameAddress(newParent, root) || newLabel !== "eth") {
     throw new Error(
       `the .eth registry's parent reads ${newParent} (${newLabel}) after the change`,
@@ -6601,7 +6620,7 @@ export async function setV1ReverseDefaultResolver(opts: {
   // setDefaultResolver is owner-gated; the v1 ReverseRegistrar owner is the v1
   // owner, not the deployer, so a key controlling it (or impersonation) is
   // required.
-  await sendOwnerGatedWrite({
+  const minedIn = await sendOwnerGatedWrite({
     client,
     chain,
     rpcUrl,
@@ -6618,11 +6637,15 @@ export async function setV1ReverseDefaultResolver(opts: {
   });
   if (opts.calldataOnly) return;
 
-  const updatedResolver = (await client.readContract({
-    address: reverseRegistrar.address,
-    abi: reverseRegistrar.abi,
-    functionName: "defaultResolver",
-  })) as Address;
+  const updatedResolver = await readContractAtBlock<Address>(
+    client,
+    {
+      address: reverseRegistrar.address,
+      abi: reverseRegistrar.abi,
+      functionName: "defaultResolver",
+    },
+    minedIn,
+  );
   console.log(
     `v1 reverse registrar default resolver after update: ${updatedResolver}`,
   );
@@ -6665,13 +6688,18 @@ async function holdsAllRootRoles(
   registry: ContractRef,
   account: Address,
   roles: bigint,
+  blockNumber?: bigint,
 ): Promise<boolean> {
-  return (await client.readContract({
-    address: registry.address,
-    abi: registry.abi,
-    functionName: "hasRootRoles",
-    args: [roles, account],
-  })) as boolean;
+  return readContractAtBlock<boolean>(
+    client,
+    {
+      address: registry.address,
+      abi: registry.abi,
+      functionName: "hasRootRoles",
+      args: [roles, account],
+    },
+    blockNumber,
+  );
 }
 
 /// Whether the account holds *any* role in the bitmap, which is what still being
@@ -6685,10 +6713,12 @@ async function holdsAnyRootRole(
   registry: ContractRef,
   account: Address,
   roles: bigint,
+  blockNumber?: bigint,
 ): Promise<boolean> {
   for (let role = 1n; role <= roles; role <<= 1n) {
     if ((roles & role) === 0n) continue;
-    if (await holdsAllRootRoles(client, registry, account, role)) return true;
+    if (await holdsAllRootRoles(client, registry, account, role, blockNumber))
+      return true;
   }
   return false;
 }
@@ -6747,7 +6777,8 @@ function resolveRootRolesTarget(
     target.deployment,
   );
   const check = target.grant ? holdsAllRootRoles : holdsAnyRootRole;
-  const holds = () => check(client, registry, account, target.roles);
+  const holds = (blockNumber?: bigint) =>
+    check(client, registry, account, target.roles, blockNumber);
   return { chain, client, registry, account, holds };
 }
 
@@ -6774,7 +6805,7 @@ async function setRootRoles(
   // grant is not mistaken for a complete one, nor a partial revocation for none.
   if (before === target.grant) return;
 
-  await sendAdminWrite({
+  const minedIn = await sendAdminWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -6786,7 +6817,7 @@ async function setRootRoles(
     impersonateAccount: opts.impersonateAccount,
   });
 
-  const after = await holds();
+  const after = await holds(minedIn);
   console.log(`${target.label} after phase: ${after}`);
   if (after !== target.grant) throw rootRolesMismatch(target, account);
 }
@@ -7252,7 +7283,7 @@ async function switchTopUrpToManaged(opts: {
     console.log(`top URP already fronts managed URP: ${managedUrp}`);
     return;
   }
-  await sendAdminWrite({
+  const minedIn = await sendAdminWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -7270,12 +7301,15 @@ async function switchTopUrpToManaged(opts: {
     calldataOnly: opts.calldataOnly,
   });
   if (opts.calldataOnly) return;
-  const top = getContract({
-    address: topUrp,
-    abi: Artifact_UpgradableUniversalResolverProxy.abi,
+  const actualImplementation = await readContractAtBlock<Address>(
     client,
-  });
-  const actualImplementation = (await top.read.implementation()) as Address;
+    {
+      address: topUrp,
+      abi: Artifact_UpgradableUniversalResolverProxy.abi,
+      functionName: "implementation",
+    },
+    minedIn,
+  );
   if (!sameAddress(actualImplementation, managedUrp)) {
     throw new Error(`top URP implementation mismatch: ${actualImplementation}`);
   }
@@ -7323,7 +7357,7 @@ async function upgradeManagedUrp(opts: {
     console.log(`managed URP already at implementation: ${implementation}`);
     return;
   }
-  await sendAdminWrite({
+  const minedIn = await sendAdminWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -7341,12 +7375,15 @@ async function upgradeManagedUrp(opts: {
     calldataOnly: opts.calldataOnly,
   });
   if (opts.calldataOnly) return;
-  const managed = getContract({
-    address: managedUrp,
-    abi: Artifact_UpgradableUniversalResolverProxy.abi,
+  const actualImplementation = await readContractAtBlock<Address>(
     client,
-  });
-  const actualImplementation = (await managed.read.implementation()) as Address;
+    {
+      address: managedUrp,
+      abi: Artifact_UpgradableUniversalResolverProxy.abi,
+      functionName: "implementation",
+    },
+    minedIn,
+  );
   if (!sameAddress(actualImplementation, implementation)) {
     throw new Error(
       `managed URP implementation mismatch: ${actualImplementation}`,
