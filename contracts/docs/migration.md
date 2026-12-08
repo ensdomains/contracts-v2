@@ -917,7 +917,10 @@ chain is read from the artifacts, not from a network config:
 bun run verify -- --network sepolia-clean-<timestamp>
 ```
 
-Re-running is safe: contracts already verified on a backend are skipped. `--etherscan-only`,
+Re-running is safe: contracts already verified on a backend are skipped. A contract behind a proxy
+has three records: the proxy, the implementation, and a combined one that pairs the proxy's address
+with the implementation's code. Sourcify skips the combined record, because that code is not what runs
+at the address; the other two records verify the address and the implementation. `--etherscan-only`,
 `--sourcify-only` and `--sourcify-server <url>` narrow or redirect the run, and `--contract <name>`
 verifies only that record (repeat it to name more; a name no set holds stops the run). Any other flag
 passes through to `rocketh-verify`. A failure is reported by name and exits non-zero only after the rest of
