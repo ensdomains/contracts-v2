@@ -63,6 +63,10 @@ export async function forkAndAttach(network = "mainnet") {
       "ReverseRegistrar",
       getV1DeploymentAddress("ReverseRegistrar"),
     );
+    const DefaultRegistrar = await connection.viem.getContractAt(
+      "DefaultReverseRegistrar",
+      getV1DeploymentAddress("DefaultReverseRegistrar"),
+    );
     const OffchainDNSResolver = await connection.viem.getContractAt(
       "OffchainDNSResolver",
       getV1DeploymentAddress("OffchainDNSResolver"),
@@ -148,6 +152,7 @@ export async function forkAndAttach(network = "mainnet") {
         DNSRegistrar,
         OffchainDNSResolver,
         ReverseRegistrar,
+        DefaultRegistrar,
       },
       SimplePublicSuffixList,
       DNSSECImpl,
