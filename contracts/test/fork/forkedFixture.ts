@@ -59,6 +59,10 @@ export async function forkAndAttach(network = "mainnet") {
       "Root",
       getV1DeploymentAddress("Root"),
     );
+    const ReverseRegistrar = await connection.viem.getContractAt(
+      "ReverseRegistrar",
+      getV1DeploymentAddress("ReverseRegistrar"),
+    );
     const OffchainDNSResolver = await connection.viem.getContractAt(
       "OffchainDNSResolver",
       getV1DeploymentAddress("OffchainDNSResolver"),
@@ -121,7 +125,10 @@ export async function forkAndAttach(network = "mainnet") {
       dnssecImpl,
     );
 
+    const wallets = await connection.viem.getWalletClients();
     const namedAccounts = {
+      WALLET_1: wallets[0].account,
+      WALLET_2: wallets[1].account,
       DAO_WALLET: await impersonate(DAO_WALLET),
       DAO_TOKEN_SAFE: await impersonate(DAO_TOKEN_SAFE),
     };
@@ -140,6 +147,7 @@ export async function forkAndAttach(network = "mainnet") {
         Root,
         DNSRegistrar,
         OffchainDNSResolver,
+        ReverseRegistrar,
       },
       SimplePublicSuffixList,
       DNSSECImpl,

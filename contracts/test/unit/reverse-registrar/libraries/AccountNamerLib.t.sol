@@ -3,10 +3,10 @@ pragma solidity ^0.8.13;
 
 import {Test} from "forge-std/Test.sol";
 
-import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
 import {MockContractNamer} from "~test/mocks/MockContractNamer.sol";
+import {MockAccessControl} from "~test/mocks/MockAccessControl.sol";
 import {AccountNamerLib} from "~src/reverse-registrar/libraries/AccountNamerLib.sol";
 
 contract AccountNamerLibTest is Test {
@@ -109,11 +109,4 @@ contract MockCode {}
 
 contract MockOwnable is Ownable {
     constructor(address _owner) Ownable(_owner) {}
-}
-
-
-contract MockAccessControl is AccessControl {
-    constructor(address admin) {
-        _grantRole(DEFAULT_ADMIN_ROLE, admin);
-    }
 }
