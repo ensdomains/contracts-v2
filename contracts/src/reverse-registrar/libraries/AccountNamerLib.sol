@@ -13,10 +13,10 @@ library AccountNamerLib {
     ////////////////////////////////////////////////////////////////////////
 
     /// @dev Same as `AccessControl.DEFAULT_ADMIN_ROLE`
-    bytes32 private constant ADMIN_ROLE = 0;
+    bytes32 internal constant ACCESS_CONTROL_ROLE_ADMIN = 0;
 
     /// @dev `AccessControl` role for naming.
-    bytes32 internal constant NAMER_ROLE = keccak256("ENS_NAMER_ROLE");
+    bytes32 internal constant ACCESS_CONTROL_ROLE_NAMER = keccak256("ENS_NAMER_ROLE");
 
     ////////////////////////////////////////////////////////////////////////
     // Errors
@@ -45,10 +45,12 @@ library AccountNamerLib {
                 } catch {}
             }
             if (!canName) {
-                try IAccessControl(account).hasRole(ADMIN_ROLE, namer) returns (bool canAdmin) {
+                try IAccessControl(account).hasRole(ACCESS_CONTROL_ROLE_ADMIN, namer) returns (
+                    bool canAdmin
+                ) {
                     canName = canAdmin;
                     if (!canName) {
-                        try IAccessControl(account).hasRole(NAMER_ROLE, namer) returns (
+                        try IAccessControl(account).hasRole(ACCESS_CONTROL_ROLE_NAMER, namer) returns (
                             bool canNamer
                         ) {
                             canName = canNamer;

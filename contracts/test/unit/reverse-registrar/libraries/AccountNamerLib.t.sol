@@ -64,26 +64,31 @@ contract AccountNamerLibTest is Test {
         assertFalse(AccountNamerLib.isNamer(a, ownableOwner), "ownable");
         assertTrue(AccountNamerLib.isNamer(a, accessAdmin), "access");
         assertFalse(AccountNamerLib.isNamer(a, namerNamer), "namer");
+    }
+
+    function test_access_adminRole() external {
+        address a = address(access);
+        assertFalse(AccountNamerLib.isNamer(a, user1), "before");
 
         vm.prank(accessAdmin);
-        access.grantRole(0, user1);
+        access.grantRole(AccountNamerLib.ACCESS_CONTROL_ROLE_ADMIN, user1);
         assertTrue(AccountNamerLib.isNamer(a, user1), "grant");
 
         vm.prank(accessAdmin);
-        access.revokeRole(0, user1);
+        access.revokeRole(AccountNamerLib.ACCESS_CONTROL_ROLE_ADMIN, user1);
         assertFalse(AccountNamerLib.isNamer(a, user1), "revoke");
     }
 
-    function test_access_role() external {
+    function test_access_ensRole() external {
         address a = address(access);
-        assertFalse(AccountNamerLib.isNamer(a, user1), "user1");
+        assertFalse(AccountNamerLib.isNamer(a, user1), "before");
 
         vm.prank(accessAdmin);
-        access.grantRole(AccountNamerLib.NAMER_ROLE, user1);
+        access.grantRole(AccountNamerLib.ACCESS_CONTROL_ROLE_NAMER, user1);
         assertTrue(AccountNamerLib.isNamer(a, user1), "grant");
 
         vm.prank(accessAdmin);
-        access.revokeRole(AccountNamerLib.NAMER_ROLE, user1);
+        access.revokeRole(AccountNamerLib.ACCESS_CONTROL_ROLE_NAMER, user1);
         assertFalse(AccountNamerLib.isNamer(a, user1), "revoke");
     }
 
