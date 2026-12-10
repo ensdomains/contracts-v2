@@ -271,6 +271,14 @@ contract UniversalHelperTest is MigrationControllerFixture {
         );
     }
 
+    function test_isTrustedRegistry_wrap_invalidName() external {
+        address impl = address(new MockWrapperRegistry(verifiableFactory, hex"01"));
+        assertFalse(
+            universalHelper.isTrustedRegistry(IRegistry(verifiableFactory.deployProxy(impl, 0, ""))),
+            "v1"
+        );
+    }
+
     function test_isTrustedRegistry_wrap_v1() external {
         MockWrapperRegistry reg2 = lockedMigrationController.deploy(wrapperRegistryImplV1, "2");
         MockWrapperRegistry reg3 = reg2.deploy(wrapperRegistryImplV1, "3");
