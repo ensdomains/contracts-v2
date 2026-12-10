@@ -106,9 +106,11 @@ contract UserRegistryTest is Test, ERC1155Holder {
 
     function test_initialize_late() external {
         UserRegistry r = UserRegistry(factory.deployProxy(address(implementation), 1, ""));
+        assertTrue(r.isEmancipated());
         Grant[] memory grants = new Grant[](1);
         grants[0] = Grant(admin, EACBaseRolesLib.ALL_ROLES);
         r.initialize(grants);
+        assertFalse(r.isEmancipated());
     }
 
     function test_initialize_twice() external {
