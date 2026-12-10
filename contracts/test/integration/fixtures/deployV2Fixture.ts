@@ -84,7 +84,9 @@ export async function deployV2Fixture(
     rootRegistry.address,
     verifiableFactory.address,
     trustedRegistrySet.address,
-    zeroAddress,
+    zeroAddress, // deployer
+    zeroAddress, // ogVF
+    zeroAddress, // ogWrapReg
     contractNamer.address,
   ]);
   const permissionedResolverImpl = await network.viem.deployContract(

@@ -7,7 +7,7 @@ const NAMES = [
   "ETHRegistry",
   "UserRegistryImpl",
   "WrapperRegistryImpl",
-];
+] as const;
 
 export default execute(
   async ({
@@ -20,35 +20,22 @@ export default execute(
     const set = await deploy("TrustedRegistrySet", {
       account: deployer,
       artifact: Artifact_PermissionedAddressSet,
-      args: [deployer],
+      args: [owner],
     });
 
-    const roles = await read(set, {
-      functionName: "roles",
-      args: [0n, deployer],
-    });
-    if (roles) {
+    if (isAddressEqual(deployer, owner)) {
       for (const name of NAMES) {
         console.log(`  - Adding ${name}`);
         await write(set, {
-          account: deployer,
+          account: owner,
           functionName: "approve",
           args: [get(name).address, true],
         });
       }
-    }
-
-    if (!isAddressEqual(deployer, owner)) {
-      await write(set, {
-        account: deployer,
-        functionName: "grantRootRoles",
-        args: [roles, owner],
-      });
-      await write(set, {
-        account: deployer,
-        functionName: "revokeRootRoles",
-        args: [roles, deployer],
-      });
+    } else {
+      console.warn(
+        `  -- Warn: TrustedRegistrySet requires setup: [${NAMES.join(", ")}]`,
+      );
     }
   },
   {
