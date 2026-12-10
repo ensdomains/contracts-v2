@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.27;
 
-import {IUUPSProxy} from "@ensdomains/verifiable-factory/IUUPSProxy.sol";
 import {IVerifiableFactory} from "@ensdomains/verifiable-factory/IVerifiableFactory.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
@@ -68,9 +67,6 @@ contract StandaloneHCAFactory is IStandaloneHCAFactory, Ownable {
     /// @dev Error selector: `0x9b15e16f`
     error OwnerCannotBeZero();
 
-    /// @dev Error selector: `0xa6a6d008`
-    error UnexpectedHCAImplementation(address expectedImplementation, address actualImplementation);
-
     /// @dev Error selector: `0x6a238277`
     error UnexpectedHCAOwner(address expectedOwner, address actualOwner);
 
@@ -133,11 +129,6 @@ contract StandaloneHCAFactory is IStandaloneHCAFactory, Ownable {
         bytes memory initData =
             abi.encodeCall(StandaloneSingleOwnerHCA.initializeAccount, (abi.encode(owner)));
         hca = VERIFIABLE_FACTORY.deployProxy(hcaImplementation, salt, initData);
-
-        (, address deployedImplementation) = IUUPSProxy(hca).getVerifiableProxyData();
-        if (deployedImplementation != hcaImplementation) {
-            revert UnexpectedHCAImplementation(hcaImplementation, deployedImplementation);
-        }
 
         hcaOwners[hca] = owner;
 
