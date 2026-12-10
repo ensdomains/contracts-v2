@@ -2,12 +2,7 @@ import { execute } from "@rocketh";
 import { isAddressEqual } from "viem";
 import { Artifact_PermissionedAddressSet } from "generated/artifacts/PermissionedAddressSet.js";
 
-const NAMES = [
-  "RootRegistry",
-  "ETHRegistry",
-  "UserRegistryImpl",
-  "WrapperRegistryImpl",
-] as const;
+const NAMES = ["RootRegistry", "ETHRegistry", "UserRegistryImpl"] as const;
 
 export default execute(
   async ({
