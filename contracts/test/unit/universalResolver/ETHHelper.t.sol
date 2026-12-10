@@ -16,7 +16,7 @@ contract ETHHelperTest is MigrationControllerFixture {
 
         ethHelper = new ETHHelper(
             nameWrapper,
-            rootRegistry,
+            ethRegistry,
             contractNamer,
             StandardRegistrar.GRACE_PERIOD_V2
         );

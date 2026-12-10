@@ -55,9 +55,6 @@ contract ETHHelper is DelegatedContractNamer {
     /// @notice Post-expiry period where still renewable in ENSv1 and not available, in seconds.
     uint64 public immutable GRACE_PERIOD_V1;
 
-    /// @notice The ENSv2 root registry.
-    IPermissionedRegistry public immutable ROOT_REGISTRY;
-
     /// @notice The ENSv2 "eth" registry.
     IPermissionedRegistry public immutable ETH_REGISTRY;
 
@@ -69,12 +66,12 @@ contract ETHHelper is DelegatedContractNamer {
     ////////////////////////////////////////////////////////////////////////
 
     /// @param nameWrapper ENSv1 `NameWrapper` contract.
-    /// @param rootRegistry ENSv2 root registry.
+    /// @param ethRegistry ENSv2 .eth registry.
     /// @param contractNamer Delegated contract namer.
     /// @param gracePeriodV2 ENSv2 `GRACE_PERIOD`.
     constructor(
         INameWrapper nameWrapper,
-        IPermissionedRegistry rootRegistry,
+        IPermissionedRegistry ethRegistry,
         IContractNamer contractNamer,
         uint64 gracePeriodV2
     )
@@ -85,8 +82,7 @@ contract ETHHelper is DelegatedContractNamer {
         BASE_REGISTRAR = BaseRegistrarImplementation(address(nameWrapper.registrar()));
         GRACE_PERIOD_V1 = uint64(BASE_REGISTRAR.GRACE_PERIOD());
 
-        ROOT_REGISTRY = rootRegistry;
-        ETH_REGISTRY = IPermissionedRegistry(address(rootRegistry.getSubregistry("eth")));
+        ETH_REGISTRY = ethRegistry;
         GRACE_PERIOD_V2 = gracePeriodV2;
     }
 
