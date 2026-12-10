@@ -105,8 +105,6 @@ contract LockedMigrationControllerTest is MigrationControllerFixture {
             verifiableFactory,
             trustedRegistrySet,
             address(migrationController),
-            IVerifiableFactory(address(0)),
-            address(0),
             contractNamer
         );
     }

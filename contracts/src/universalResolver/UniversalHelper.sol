@@ -34,12 +34,6 @@ contract UniversalHelper is DelegatedContractNamer {
     /// @notice Address of "eth" deployer for `WrapperRegistry`.
     address public immutable ETH_WRAPPER_DEPLOYER;
 
-    /// @notice The original shared factory for verifiable deployments (optional).
-    IVerifiableFactory public immutable OG_VERIFIABLE_FACTORY;
-
-    /// @notice The original `WrapperRegistry` implementation (deployed via `OG_VERIFIABLE_FACTORY`).
-    address public immutable OG_WRAPPER_REGISTRY_IMPL;
-
     ////////////////////////////////////////////////////////////////////////
     // Initialization
     ////////////////////////////////////////////////////////////////////////
@@ -48,16 +42,12 @@ contract UniversalHelper is DelegatedContractNamer {
     /// @param verifiableFactory The latest `VerifiableFactory`.
     /// @param trustedRegistrySet Set of trusted registry contracts and implementations.
     /// @param ethWrapperDeployer Address of "eth" deployer for `WrapperRegistry`.
-    /// @param ogVerifiableFactory The original `VerifiableFactory`.
-    /// @param ogWrapperRegistryImpl The original `WrapperRegistryImpl`.
     /// @param contractNamer Delegated contract namer.
     constructor(
         IPermissionedRegistry rootRegistry,
         IVerifiableFactory verifiableFactory,
         IAddressSet trustedRegistrySet,
         address ethWrapperDeployer,
-        IVerifiableFactory ogVerifiableFactory,
-        address ogWrapperRegistryImpl,
         IContractNamer contractNamer
     )
         DelegatedContractNamer(contractNamer)
@@ -66,8 +56,6 @@ contract UniversalHelper is DelegatedContractNamer {
         VERIFIABLE_FACTORY = verifiableFactory;
         TRUSTED_REGISTRY_SET = trustedRegistrySet;
         ETH_WRAPPER_DEPLOYER = ethWrapperDeployer;
-        OG_VERIFIABLE_FACTORY = ogVerifiableFactory;
-        OG_WRAPPER_REGISTRY_IMPL = ogWrapperRegistryImpl;
     }
 
     ////////////////////////////////////////////////////////////////////////
@@ -220,13 +208,9 @@ contract UniversalHelper is DelegatedContractNamer {
         }
         try VERIFIABLE_FACTORY.verifyContract(address(registry)) returns (address impl) {
             return TRUSTED_REGISTRY_SET.includes(impl); // trusted implementation
-        } catch {}
-        if (address(OG_VERIFIABLE_FACTORY) != address(0)) {
-            try OG_VERIFIABLE_FACTORY.verifyContract(address(registry)) returns (address impl) {
-                return impl == OG_WRAPPER_REGISTRY_IMPL; // og implementation
-            } catch {}
+        } catch {
+            return false;
         }
-        return false;
     }
 
     /// @notice Determine if registry is emancipated.  Does not check ancestory.
@@ -317,21 +301,11 @@ contract UniversalHelper is DelegatedContractNamer {
         view
         returns (address addr)
     {
-        if (address(OG_VERIFIABLE_FACTORY) != address(0)) {
-            (addr, ) = WrapperRegistryLib.computeAddress(
-                OG_VERIFIABLE_FACTORY,
-                ETH_WRAPPER_DEPLOYER,
-                name,
-                offset
-            );
-        }
-        if (addr.code.length == 0) {
-            (addr, ) = WrapperRegistryLib.computeAddress(
-                VERIFIABLE_FACTORY,
-                ETH_WRAPPER_DEPLOYER,
-                name,
-                offset
-            );
-        }
+        (addr, ) = WrapperRegistryLib.computeAddress(
+            VERIFIABLE_FACTORY,
+            ETH_WRAPPER_DEPLOYER,
+            name,
+            offset
+        );
     }
 }

@@ -3,7 +3,6 @@ pragma solidity >=0.8.13;
 
 import {NameCoder} from "@ens/contracts/utils/NameCoder.sol";
 import {BytesUtils} from "@ens/contracts/utils/BytesUtils.sol";
-import {VerifiableFactory} from "@ensdomains/verifiable-factory/VerifiableFactory.sol";
 import {ERC165} from "@openzeppelin/contracts/utils/introspection/ERC165.sol";
 
 import {
@@ -24,10 +23,9 @@ import {MigrationControllerFixture} from "~test/fixtures/MigrationControllerFixt
 
 contract UniversalHelperTest is MigrationControllerFixture {
     address userRegistryImpl;
-    address wrapperRegistryImpl;
-    address ogWrapperRegistryImpl;
-    VerifiableFactory ogVerifiableFactory;
-    MockLockedMigrationController lockedMigrationController;
+    address wrapperRegistryImplV1;
+    address wrapperRegistryImplV2;
+    address lockedMigrationController = makeAddr("lmc");
     UniversalHelper universalHelper;
 
     function setUp() external {
@@ -43,28 +41,18 @@ contract UniversalHelperTest is MigrationControllerFixture {
             )
         );
 
-        wrapperRegistryImpl = address(new MockWrapperRegistry());
+        wrapperRegistryImplV1 = address(new MockWrapperRegistry());
+        wrapperRegistryImplV2 = address(new MockWrapperRegistry());
 
         trustedRegistrySet.approve(userRegistryImpl, true);
-        trustedRegistrySet.approve(wrapperRegistryImpl, true);
-
-        ogVerifiableFactory = new VerifiableFactory();
-        ogWrapperRegistryImpl = address(new MockWrapperRegistry());
-
-        lockedMigrationController = new MockLockedMigrationController(
-            verifiableFactory,
-            wrapperRegistryImpl,
-            ogVerifiableFactory,
-            ogWrapperRegistryImpl
-        );
+        trustedRegistrySet.approve(wrapperRegistryImplV1, true);
+        trustedRegistrySet.approve(wrapperRegistryImplV2, true);
 
         universalHelper = new UniversalHelper(
             rootRegistry,
             verifiableFactory,
             trustedRegistrySet,
-            address(lockedMigrationController),
-            ogVerifiableFactory,
-            ogWrapperRegistryImpl,
+            lockedMigrationController,
             contractNamer
         );
     }
@@ -227,33 +215,35 @@ contract UniversalHelperTest is MigrationControllerFixture {
         assertTrue(universalHelper.isTrustedRegistry(_deployUserRegistry()), "vf");
     }
 
-    function test_isTrustedRegistry_wrap() external {
+    function test_isTrustedRegistry_impl() external {
         assertTrue(
             universalHelper.isTrustedRegistry(
-                IRegistry(verifiableFactory.deployProxy(wrapperRegistryImpl, 0, ""))
+                IRegistry(verifiableFactory.deployProxy(wrapperRegistryImplV1, 0, ""))
             ),
-            "adhoc"
+            "v1"
         );
         assertTrue(
             universalHelper.isTrustedRegistry(
-                IRegistry(lockedMigrationController.deploy(NameCoder.encode("test.eth")))
+                IRegistry(verifiableFactory.deployProxy(wrapperRegistryImplV2, 1, ""))
             ),
-            "lmc"
+            "v2"
         );
     }
 
-    function test_isTrustedRegistry_og() external {
+    function test_isTrustedRegistry_proxy() external {
+        vm.prank(lockedMigrationController);
         assertTrue(
             universalHelper.isTrustedRegistry(
-                IRegistry(ogVerifiableFactory.deployProxy(ogWrapperRegistryImpl, 0, ""))
+                IRegistry(verifiableFactory.deployProxy(wrapperRegistryImplV1, 0, ""))
             ),
-            "adhoc"
+            "v1"
         );
+        vm.prank(lockedMigrationController);
         assertTrue(
             universalHelper.isTrustedRegistry(
-                IRegistry(lockedMigrationController.deployOG(NameCoder.encode("test.eth")))
+                IRegistry(verifiableFactory.deployProxy(wrapperRegistryImplV2, 1, ""))
             ),
-            "lmc"
+            "v2"
         );
     }
 
@@ -437,27 +427,5 @@ contract MockWrapperRegistry is ERC165 {
         return
             type(IWrapperRegistry).interfaceId == interfaceId ||
             super.supportsInterface(interfaceId);
-    }
-}
-
-
-contract MockLockedMigrationController {
-    VerifiableFactory immutable VF;
-    address immutable IMPL;
-    VerifiableFactory immutable OG_VF;
-    address immutable OG_IMPL;
-    constructor(VerifiableFactory vf, address impl, VerifiableFactory ogVF, address ogImpl) {
-        VF = vf;
-        IMPL = impl;
-        OG_VF = ogVF;
-        OG_IMPL = ogImpl;
-    }
-
-    function deploy(bytes memory name) external returns (address) {
-        return VF.deployProxy(IMPL, uint256(NameCoder.namehash(name, 0)), "");
-    }
-
-    function deployOG(bytes memory name) external returns (address) {
-        return OG_VF.deployProxy(OG_IMPL, uint256(NameCoder.namehash(name, 0)), "");
     }
 }

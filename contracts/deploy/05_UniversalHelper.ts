@@ -5,7 +5,6 @@ import type { Abi_IAddressSet } from "generated/abis/IAddressSet.js";
 import type { Abi_IVerifiableFactory } from "generated/abis/IVerifiableFactory.js";
 import type { Abi_LockedMigrationController } from "generated/abis/LockedMigrationController.js";
 import { Artifact_UniversalHelper } from "generated/artifacts/UniversalHelper.js";
-import { zeroAddress } from "viem";
 
 export default execute(
   async ({ get, deploy, namedAccounts: { deployer } }) => {
@@ -25,8 +24,6 @@ export default execute(
         verifiableFactory.address,
         trustedRegistrySet.address,
         lockedMigrationController.address,
-        zeroAddress,
-        zeroAddress,
         contractNamer.address,
       ],
     });
