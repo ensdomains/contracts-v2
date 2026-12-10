@@ -193,7 +193,7 @@ contract UniversalHelper is DelegatedContractNamer {
     /// @param name The DNS-encoded name.
     /// @return The expected wrapper registry (may not exist).
     function findWrapperRegistry(bytes calldata name) external view returns (IWrapperRegistry) {
-        return IWrapperRegistry(_wrapperAddress(name, 0));
+        return IWrapperRegistry(_wrapperAddress(name));
     }
 
     /// @notice Determine if registry implementation is trusted.  Does not check ancestory.
@@ -206,10 +206,23 @@ contract UniversalHelper is DelegatedContractNamer {
         if (TRUSTED_REGISTRY_SET.includes(address(registry))) {
             return true; // trusted deployment
         }
-        try VERIFIABLE_FACTORY.verifyContract(address(registry)) returns (address impl) {
-            return TRUSTED_REGISTRY_SET.includes(impl); // trusted implementation
-        } catch {
-            return false;
+        if (
+            ERC165Checker.supportsERC165InterfaceUnchecked(
+                address(registry),
+                type(IWrapperRegistry).interfaceId
+            )
+        ) {
+            try IWrapperRegistry(address(registry)).getWrappedName() returns (bytes memory name) {
+                return name.length > 0 && address(registry) == _wrapperAddress(name);
+            } catch {
+                return false;
+            }
+        } else {
+            try VERIFIABLE_FACTORY.verifyContract(address(registry)) returns (address impl) {
+                return TRUSTED_REGISTRY_SET.includes(impl);
+            } catch {
+                return false;
+            }
         }
     }
 
@@ -225,12 +238,7 @@ contract UniversalHelper is DelegatedContractNamer {
     // Internal Functions
     ////////////////////////////////////////////////////////////////////////
 
-    /// @dev Find the registry iff every ancestor is qualified without checking the nearest wrapper.
-    ///      Assumes root registry is qualified.
-    /// @param predicate Function for testing if a registry is qualified.
-    /// @param name The DNS-encoded name.
-    /// @param offset The offset into `name` to start qualifying.
-    /// @return registry The registry or null if any ancestor was not qualified.
+    /// @dev Recursive function for finding the qualified registry.
     function _findQualifiedRegistry(
         function(IRegistry) view returns(bool) predicate,
         bytes memory name,
@@ -240,55 +248,16 @@ contract UniversalHelper is DelegatedContractNamer {
         view
         returns (IPermissionedRegistry registry)
     {
-        uint256 wrapperOffset;
-        IRegistry nearestWrapper;
-        (registry, nearestWrapper, wrapperOffset) = _findQualifiedRegistryInner(
-            predicate,
-            name,
-            offset
-        );
-        if (
-            address(nearestWrapper) != address(0) &&
-            address(nearestWrapper) != _wrapperAddress(name, wrapperOffset)
-        ) {
-            delete registry;
-        }
-    }
-
-    /// @dev Recursive function for finding the qualified registry.
-    function _findQualifiedRegistryInner(
-        function(IRegistry) view returns(bool) predicate,
-        bytes memory name,
-        uint256 offset
-    )
-        internal
-        view
-        returns (IPermissionedRegistry registry, IRegistry nearestWrapper, uint256 wrapperOffset)
-    {
         (string memory label, uint256 next) = NameCoder.extractLabel(name, offset);
         if (bytes(label).length == 0) {
             registry = ROOT_REGISTRY;
         } else {
-            (registry, nearestWrapper, wrapperOffset) = _findQualifiedRegistryInner(
-                predicate,
-                name,
-                next
-            );
+            registry = _findQualifiedRegistry(predicate, name, next);
             if (address(registry) != address(0)) {
                 registry = IPermissionedRegistry(
                     address(LibResolution.getSubregistry(registry, label))
                 );
-                if (predicate(registry)) {
-                    if (
-                        ERC165Checker.supportsERC165InterfaceUnchecked(
-                            address(registry),
-                            type(IWrapperRegistry).interfaceId
-                        )
-                    ) {
-                        nearestWrapper = registry; // remember
-                        wrapperOffset = offset;
-                    }
-                } else {
+                if (!predicate(registry)) {
                     delete registry;
                 }
             }
@@ -296,16 +265,12 @@ contract UniversalHelper is DelegatedContractNamer {
     }
 
     /// @dev Compute the address for the wrapper registry.
-    function _wrapperAddress(bytes memory name, uint256 offset)
-        internal
-        view
-        returns (address addr)
-    {
+    function _wrapperAddress(bytes memory name) internal view returns (address addr) {
         (addr, ) = WrapperRegistryLib.computeAddress(
             VERIFIABLE_FACTORY,
             ETH_WRAPPER_DEPLOYER,
             name,
-            offset
+            0
         );
     }
 }

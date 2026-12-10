@@ -4,6 +4,7 @@ pragma solidity >=0.8.13;
 import {NameCoder} from "@ens/contracts/utils/NameCoder.sol";
 import {BytesUtils} from "@ens/contracts/utils/BytesUtils.sol";
 import {ERC165} from "@openzeppelin/contracts/utils/introspection/ERC165.sol";
+import {VerifiableFactory} from "@ensdomains/verifiable-factory/VerifiableFactory.sol";
 
 import {
     IEACGrantInitializable,
@@ -25,7 +26,7 @@ contract UniversalHelperTest is MigrationControllerFixture {
     address userRegistryImpl;
     address wrapperRegistryImplV1;
     address wrapperRegistryImplV2;
-    address lockedMigrationController = makeAddr("lmc");
+    MockWrapperRegistry lockedMigrationController;
     UniversalHelper universalHelper;
 
     function setUp() external {
@@ -41,18 +42,25 @@ contract UniversalHelperTest is MigrationControllerFixture {
             )
         );
 
-        wrapperRegistryImplV1 = address(new MockWrapperRegistry());
-        wrapperRegistryImplV2 = address(new MockWrapperRegistry());
+        lockedMigrationController = new MockWrapperRegistry(
+            verifiableFactory,
+            NameCoder.encode("eth")
+        );
+
+        wrapperRegistryImplV1 = address(new MockWrapperRegistry(verifiableFactory, ""));
+        wrapperRegistryImplV2 = address(new MockWrapperRegistry(verifiableFactory, ""));
 
         trustedRegistrySet.approve(userRegistryImpl, true);
-        trustedRegistrySet.approve(wrapperRegistryImplV1, true);
-        trustedRegistrySet.approve(wrapperRegistryImplV2, true);
+
+        // note: WrapReg verification does not use TrustedSet
+        //trustedRegistrySet.approve(wrapperRegistryImplV1, true);
+        //trustedRegistrySet.approve(wrapperRegistryImplV2, true);
 
         universalHelper = new UniversalHelper(
             rootRegistry,
             verifiableFactory,
             trustedRegistrySet,
-            lockedMigrationController,
+            address(lockedMigrationController),
             contractNamer
         );
     }
@@ -182,15 +190,15 @@ contract UniversalHelperTest is MigrationControllerFixture {
     }
 
     ////////////////////////////////////////////////////////////////////////
-    // Verification Functions
+    // isTrustedRegistry()
     ////////////////////////////////////////////////////////////////////////
 
-    function test_isTrustedRegistry_deployment() external view {
+    function test_isTrustedRegistry_static() external view {
         assertTrue(universalHelper.isTrustedRegistry(rootRegistry), "root");
         assertTrue(universalHelper.isTrustedRegistry(ethRegistry), "eth");
     }
 
-    function test_isTrustedRegistry_perm() external {
+    function test_isTrustedRegistry_perm_adhocAndProxy() external {
         PermissionedRegistry permAdhoc =
             new PermissionedRegistry(labelStore, address(this), EACBaseRolesLib.ALL_ROLES);
         assertFalse(universalHelper.isTrustedRegistry(permAdhoc), "adhoc");
@@ -198,11 +206,11 @@ contract UniversalHelperTest is MigrationControllerFixture {
             universalHelper.isTrustedRegistry(
                 IRegistry(verifiableFactory.deployProxy(address(permAdhoc), 0, ""))
             ),
-            "vf"
+            "proxy"
         );
     }
 
-    function test_isTrustedRegistry_user() external {
+    function test_isTrustedRegistry_user_adhocAndProxy() external {
         UserRegistry userAdhoc =
             new UserRegistry(
                 labelStore,
@@ -212,17 +220,50 @@ contract UniversalHelperTest is MigrationControllerFixture {
                 boxedRenderer
             );
         assertFalse(universalHelper.isTrustedRegistry(userAdhoc), "adhoc");
-        assertTrue(universalHelper.isTrustedRegistry(_deployUserRegistry()), "vf");
+        assertFalse(
+            universalHelper.isTrustedRegistry(
+                UserRegistry(verifiableFactory.deployProxy(address(userAdhoc), 0, ""))
+            ),
+            "uninit"
+        );
+        assertFalse(
+            universalHelper.isTrustedRegistry(
+                UserRegistry(
+                    verifiableFactory.deployProxy(
+                        address(userAdhoc),
+                        1,
+                        abi.encodeCall(UserRegistry.initialize, (_oneGrant(address(this))))
+                    )
+                )
+            ),
+            "proxy"
+        );
     }
 
-    function test_isTrustedRegistry_impl() external {
-        assertTrue(
+    function test_isTrustedRegistry_user_proxy() external {
+        assertTrue(universalHelper.isTrustedRegistry(_deployUserRegistry(0)));
+        assertTrue(universalHelper.isTrustedRegistry(_deployUserRegistry(1)));
+    }
+
+    function test_isTrustedRegistry_wrap_impl() external view {
+        assertFalse(
+            universalHelper.isTrustedRegistry(IRegistry(address(wrapperRegistryImplV1))),
+            "v1"
+        );
+        assertFalse(
+            universalHelper.isTrustedRegistry(IRegistry(address(wrapperRegistryImplV2))),
+            "v2"
+        );
+    }
+
+    function test_isTrustedRegistry_wrap_adhoc() external {
+        assertFalse(
             universalHelper.isTrustedRegistry(
                 IRegistry(verifiableFactory.deployProxy(wrapperRegistryImplV1, 0, ""))
             ),
             "v1"
         );
-        assertTrue(
+        assertFalse(
             universalHelper.isTrustedRegistry(
                 IRegistry(verifiableFactory.deployProxy(wrapperRegistryImplV2, 1, ""))
             ),
@@ -230,22 +271,36 @@ contract UniversalHelperTest is MigrationControllerFixture {
         );
     }
 
-    function test_isTrustedRegistry_proxy() external {
-        vm.prank(lockedMigrationController);
-        assertTrue(
-            universalHelper.isTrustedRegistry(
-                IRegistry(verifiableFactory.deployProxy(wrapperRegistryImplV1, 0, ""))
-            ),
-            "v1"
-        );
-        vm.prank(lockedMigrationController);
-        assertTrue(
-            universalHelper.isTrustedRegistry(
-                IRegistry(verifiableFactory.deployProxy(wrapperRegistryImplV2, 1, ""))
-            ),
-            "v2"
-        );
+    function test_isTrustedRegistry_wrap_v1() external {
+        MockWrapperRegistry reg2 = lockedMigrationController.deploy(wrapperRegistryImplV1, "2");
+        MockWrapperRegistry reg3 = reg2.deploy(wrapperRegistryImplV1, "3");
+        MockWrapperRegistry reg4 = reg3.deploy(wrapperRegistryImplV1, "4");
+        assertTrue(universalHelper.isTrustedRegistry(IRegistry(address(reg2))), "2");
+        assertTrue(universalHelper.isTrustedRegistry(IRegistry(address(reg3))), "3");
+        assertTrue(universalHelper.isTrustedRegistry(IRegistry(address(reg4))), "4");
     }
+
+    function test_isTrustedRegistry_wrap_v2() external {
+        MockWrapperRegistry reg2 = lockedMigrationController.deploy(wrapperRegistryImplV2, "2");
+        MockWrapperRegistry reg3 = reg2.deploy(wrapperRegistryImplV2, "3");
+        MockWrapperRegistry reg4 = reg3.deploy(wrapperRegistryImplV2, "4");
+        assertTrue(universalHelper.isTrustedRegistry(IRegistry(address(reg2))), "2");
+        assertTrue(universalHelper.isTrustedRegistry(IRegistry(address(reg3))), "3");
+        assertTrue(universalHelper.isTrustedRegistry(IRegistry(address(reg4))), "4");
+    }
+
+    function test_isTrustedRegistry_wrap_mixed() external {
+        MockWrapperRegistry reg2 = lockedMigrationController.deploy(wrapperRegistryImplV1, "2");
+        MockWrapperRegistry reg3 = reg2.deploy(wrapperRegistryImplV2, "3");
+        MockWrapperRegistry reg4 = reg3.deploy(wrapperRegistryImplV1, "4");
+        assertTrue(universalHelper.isTrustedRegistry(IRegistry(address(reg2))), "2");
+        assertTrue(universalHelper.isTrustedRegistry(IRegistry(address(reg3))), "3");
+        assertTrue(universalHelper.isTrustedRegistry(IRegistry(address(reg4))), "4");
+    }
+
+    ////////////////////////////////////////////////////////////////////////
+    // findTrustedRegistry()
+    ////////////////////////////////////////////////////////////////////////
 
     function test_findTrustedRegistry_dne() external view {
         assertEq(address(universalHelper.findTrustedRegistry(NameCoder.encode("__dne"))), address(0));
@@ -279,7 +334,7 @@ contract UniversalHelperTest is MigrationControllerFixture {
 
         assertEq(address(universalHelper.findTrustedRegistry(parentName)), address(0), "unset");
 
-        IRegistry valid = _deployUserRegistry();
+        IRegistry valid = _deployUserRegistry(0);
         ethRegistry.setSubregistry(LibLabel.id(label), valid);
         assertEq(address(universalHelper.findTrustedRegistry(parentName)), address(valid), "valid");
 
@@ -292,6 +347,10 @@ contract UniversalHelperTest is MigrationControllerFixture {
         assertEq(address(universalHelper.findTrustedRegistry(parentName)), address(0), "adhoc");
     }
 
+    ////////////////////////////////////////////////////////////////////////
+    // isEmancipatedRegistry()
+    ////////////////////////////////////////////////////////////////////////
+
     function test_isEmancipatedRegistry_perm() external {
         PermissionedRegistry r = new PermissionedRegistry(labelStore, address(this), 0);
         assertTrue(r.isEmancipated(), "self");
@@ -299,19 +358,18 @@ contract UniversalHelperTest is MigrationControllerFixture {
     }
 
     function test_isEmancipatedRegistry_user() external {
-        UserRegistry r = _deployUserRegistry();
+        UserRegistry r = _deployUserRegistry(0);
         assertFalse(r.isEmancipated(), "self:before");
         assertFalse(universalHelper.isEmancipatedRegistry(r), "helper:before");
 
-        r.revokeRootRoles(
-            RegistryRolesLib.UNEMANCIPATED_ROLE_BITMAP |
-            RegistryRolesLib.ROLE_UPGRADE |
-            RegistryRolesLib.ROLE_UPGRADE_ADMIN,
-            address(this)
-        );
+        r.revokeRootRoles(RegistryRolesLib.UNEMANCIPATED_ROLE_BITMAP, address(this));
         assertTrue(r.isEmancipated(), "self");
         assertTrue(universalHelper.isEmancipatedRegistry(r), "helper");
     }
+
+    ////////////////////////////////////////////////////////////////////////
+    // findEmancipatedRegistry()
+    ////////////////////////////////////////////////////////////////////////
 
     function test_findEmancipatedRegistry_dne() external view {
         assertEq(
@@ -348,17 +406,12 @@ contract UniversalHelperTest is MigrationControllerFixture {
 
         assertEq(address(universalHelper.findEmancipatedRegistry(parentName)), address(0), "unset");
 
-        UserRegistry valid = _deployUserRegistry();
+        UserRegistry valid = _deployUserRegistry(0);
         ethRegistry.setSubregistry(LibLabel.id(label), valid);
         assertFalse(valid.isEmancipated(), "valid:!emancipated");
         assertEq(address(universalHelper.findEmancipatedRegistry(parentName)), address(0), "valid");
 
-        valid.revokeRootRoles(
-            RegistryRolesLib.UNEMANCIPATED_ROLE_BITMAP |
-            RegistryRolesLib.ROLE_UPGRADE |
-            RegistryRolesLib.ROLE_UPGRADE_ADMIN,
-            address(this)
-        );
+        valid.revokeRootRoles(RegistryRolesLib.UNEMANCIPATED_ROLE_BITMAP, address(this));
         assertTrue(valid.isEmancipated(), "valid:emancipated");
         assertEq(
             address(universalHelper.findEmancipatedRegistry(parentName)),
@@ -377,7 +430,6 @@ contract UniversalHelperTest is MigrationControllerFixture {
 
     function test_findEmancipatedToken_eth2LD() external {
         string memory label = "test"; // arbitrary
-
         ethRegistry.register(
             label,
             address(this),
@@ -407,15 +459,18 @@ contract UniversalHelperTest is MigrationControllerFixture {
     // Helpers
     ////////////////////////////////////////////////////////////////////////
 
-    function _deployUserRegistry() internal returns (UserRegistry) {
-        Grant[] memory grants = new Grant[](1);
-        grants[0] = Grant(address(this), EACBaseRolesLib.ALL_ROLES);
+    function _oneGrant(address account) internal pure returns (Grant[] memory grants) {
+        grants = new Grant[](1);
+        grants[0] = Grant(account, EACBaseRolesLib.ALL_ROLES);
+    }
+
+    function _deployUserRegistry(uint256 salt) internal returns (UserRegistry) {
         return
             UserRegistry(
                 verifiableFactory.deployProxy(
                     userRegistryImpl,
-                    block.number,
-                    abi.encodeCall(IEACGrantInitializable.initialize, (grants))
+                    salt,
+                    abi.encodeCall(IEACGrantInitializable.initialize, (_oneGrant(address(this))))
                 )
             );
     }
@@ -423,9 +478,30 @@ contract UniversalHelperTest is MigrationControllerFixture {
 
 
 contract MockWrapperRegistry is ERC165 {
+    VerifiableFactory internal immutable VF;
+    bytes public getWrappedName;
+    constructor(VerifiableFactory vf, bytes memory name) {
+        VF = vf;
+        getWrappedName = name;
+    }
     function supportsInterface(bytes4 interfaceId) public view override returns (bool) {
         return
             type(IWrapperRegistry).interfaceId == interfaceId ||
             super.supportsInterface(interfaceId);
+    }
+
+    function deploy(address impl, string memory label) external returns (MockWrapperRegistry) {
+        bytes memory name = NameCoder.addLabel(getWrappedName, label);
+        return
+            MockWrapperRegistry(
+                VF.deployProxy(
+                    impl,
+                    uint256(NameCoder.namehash(name, 0)),
+                    abi.encodeCall(MockWrapperRegistry.init, (name))
+                )
+            );
+    }
+    function init(bytes memory name) external {
+        getWrappedName = name;
     }
 }

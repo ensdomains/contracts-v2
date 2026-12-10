@@ -104,6 +104,22 @@ contract UserRegistryTest is Test, ERC1155Holder {
         factory.deployProxy(address(implementation), uint256(keccak256(initData)), initData);
     }
 
+    function test_initialize_late() external {
+        UserRegistry r = UserRegistry(factory.deployProxy(address(implementation), 1, ""));
+        Grant[] memory grants = new Grant[](1);
+        grants[0] = Grant(admin, EACBaseRolesLib.ALL_ROLES);
+        r.initialize(grants);
+    }
+
+    function test_initialize_twice() external {
+        UserRegistry r = UserRegistry(factory.deployProxy(address(implementation), 1, ""));
+        Grant[] memory grants = new Grant[](1);
+        grants[0] = Grant(admin, EACBaseRolesLib.ALL_ROLES);
+        r.initialize(grants);
+        vm.expectRevert();
+        r.initialize(grants);
+    }
+
     function test_initialize_with_grants() external {
         Grant[] memory grants = new Grant[](3);
         grants[0] = Grant(admin, EACBaseRolesLib.ALL_ROLES);
