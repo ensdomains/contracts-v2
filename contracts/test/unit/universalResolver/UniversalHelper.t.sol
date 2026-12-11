@@ -3,7 +3,6 @@ pragma solidity >=0.8.13;
 
 import {NameCoder} from "@ens/contracts/utils/NameCoder.sol";
 import {BytesUtils} from "@ens/contracts/utils/BytesUtils.sol";
-import {ERC165} from "@openzeppelin/contracts/utils/introspection/ERC165.sol";
 import {VerifiableFactory} from "@ensdomains/verifiable-factory/VerifiableFactory.sol";
 
 import {
@@ -272,10 +271,15 @@ contract UniversalHelperTest is MigrationControllerFixture {
     }
 
     function test_isTrustedRegistry_wrap_invalidName() external {
-        address impl = address(new MockWrapperRegistry(verifiableFactory, hex"01"));
+        address impl = address(new MockWrapperRegistry(verifiableFactory, hex"ff"));
         assertFalse(
-            universalHelper.isTrustedRegistry(IRegistry(verifiableFactory.deployProxy(impl, 0, ""))),
-            "v1"
+            universalHelper.isTrustedRegistry(IRegistry(verifiableFactory.deployProxy(impl, 0, "")))
+        );
+    }
+
+    function test_isTrustedRegistry_wrap_missingGetWrappedName() external {
+        assertFalse(
+            universalHelper.isTrustedRegistry(IRegistry(address(new SupportsWrapperRegistry())))
         );
     }
 
@@ -485,19 +489,20 @@ contract UniversalHelperTest is MigrationControllerFixture {
 }
 
 
-contract MockWrapperRegistry is ERC165 {
+contract SupportsWrapperRegistry {
+    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
+        return type(IWrapperRegistry).interfaceId == interfaceId;
+    }
+}
+
+
+contract MockWrapperRegistry is SupportsWrapperRegistry {
     VerifiableFactory internal immutable VF;
     bytes public getWrappedName;
     constructor(VerifiableFactory vf, bytes memory name) {
         VF = vf;
         getWrappedName = name;
     }
-    function supportsInterface(bytes4 interfaceId) public view override returns (bool) {
-        return
-            type(IWrapperRegistry).interfaceId == interfaceId ||
-            super.supportsInterface(interfaceId);
-    }
-
     function deploy(address impl, string memory label) external returns (MockWrapperRegistry) {
         bytes memory name = NameCoder.addLabel(getWrappedName, label);
         return
