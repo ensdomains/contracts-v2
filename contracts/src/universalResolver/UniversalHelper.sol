@@ -154,9 +154,9 @@ contract UniversalHelper is DelegatedContractNamer {
     /// @notice Determine if every ancestor is emancipated and the token is emancipated.
     /// @param name The DNS-encoded name.
     /// @return parent The parent registry or null if any ancestor was not emancipated.
-    /// @return tokenId The token ID or null if not emancipated.
-    /// @return owner The token owner or null if doesn't exist.
-    /// @return canTransfer `true` if the token can be transferred.
+    /// @return tokenId The token ID or null if no parent.
+    /// @return owner The token owner or null if no parent or doesn't exist.
+    /// @return canTransfer `true` if the token can be transferred safely.
     function findEmancipatedToken(bytes calldata name)
         external
         view
@@ -176,6 +176,7 @@ contract UniversalHelper is DelegatedContractNamer {
                         owner
                     );
                     if (
+                        parent.roleCount(tokenId) > 0 &&
                         !parent.isOnlyAssignee(
                             tokenId,
                             RegistryRolesLib.UNEMANCIPATED_ROLE_BITMAP,

@@ -363,6 +363,14 @@ contract UniversalHelperTest is MigrationControllerFixture {
     // isEmancipatedRegistry()
     ////////////////////////////////////////////////////////////////////////
 
+    function test_isEmancipated_root() external {
+        assertTrue(universalHelper.isEmancipatedRegistry(rootRegistry));
+    }
+
+    function test_isEmancipated_eth() external {
+        assertTrue(universalHelper.isEmancipatedRegistry(ethRegistry));
+    }
+
     function test_isEmancipatedRegistry_perm() external {
         PermissionedRegistry r = new PermissionedRegistry(labelStore, address(this), 0);
         assertTrue(r.isEmancipated(), "self");
@@ -440,6 +448,10 @@ contract UniversalHelperTest is MigrationControllerFixture {
         assertEq(address(universalHelper.findEmancipatedRegistry(parentName)), address(0), "adhoc");
     }
 
+    ////////////////////////////////////////////////////////////////////////
+    // findEmancipatedToken()
+    ////////////////////////////////////////////////////////////////////////
+
     function test_findEmancipatedToken_eth2LD() external {
         string memory label = "test"; // arbitrary
         ethRegistry.register(
@@ -456,15 +468,84 @@ contract UniversalHelperTest is MigrationControllerFixture {
             universalHelper.findEmancipatedToken(name);
         assertEq(address(parent), address(ethRegistry), "parent");
         assertEq(tokenId, ethRegistry.findTokenId(label), "tokenId");
-        assertEq(owner, ethRegistry.findOwner(label), "owner");
+        assertEq(owner, address(this), "owner");
         assertTrue(canTransfer, "canTransfer");
 
         ethRegistry.revokeRoles(tokenId, RegistryRolesLib.ROLE_CAN_TRANSFER_ADMIN, address(this));
         (parent, tokenId, owner, canTransfer) = universalHelper.findEmancipatedToken(name);
         assertEq(address(parent), address(ethRegistry), "parent2");
         assertEq(tokenId, ethRegistry.findTokenId(label), "tokenId2");
-        assertEq(owner, ethRegistry.findOwner(label), "owner2");
+        assertEq(owner, address(this), "owner2");
         assertFalse(canTransfer, "canTransfer2");
+    }
+
+    function test_findEmancipatedToken_com2LD() external {
+        string memory label = "test"; // arbitrary
+        UserRegistry comRegistry = _deployUserRegistry(0);
+        comRegistry.register(
+            label,
+            address(this),
+            IRegistry(address(0)),
+            address(0),
+            EACBaseRolesLib.ALL_ROLES,
+            type(uint64).max
+        );
+        bytes memory parentName = NameCoder.encode("com");
+        bytes memory name = NameCoder.addLabel(parentName, label);
+        rootRegistry.register(
+            NameCoder.firstLabel(parentName),
+            address(this),
+            comRegistry,
+            address(0),
+            EACBaseRolesLib.ALL_ROLES,
+            type(uint64).max
+        );
+
+        (IPermissionedRegistry parent, uint256 tokenId, address owner, bool canTransfer) =
+            universalHelper.findEmancipatedToken(name);
+        assertFalse(universalHelper.isEmancipatedRegistry(comRegistry), "emancipated");
+        assertEq(address(parent), address(0), "parent");
+        assertEq(tokenId, 0, "tokenId");
+        assertEq(owner, address(0), "owner");
+        assertFalse(canTransfer, "canTransfer");
+
+        comRegistry.revokeRootRoles(RegistryRolesLib.UNEMANCIPATED_ROLE_BITMAP, address(this));
+        (parent, tokenId, owner, canTransfer) = universalHelper.findEmancipatedToken(name);
+        assertTrue(universalHelper.isEmancipatedRegistry(comRegistry), "emancipated2");
+        assertEq(address(parent), address(comRegistry), "parent2");
+        assertEq(tokenId, comRegistry.findTokenId(label), "tokenId2");
+        assertEq(owner, address(this), "owner2");
+        assertTrue(canTransfer, "canTransfer2");
+
+        // assertEq(tokenId, 0, "tokenId");
+        //assertTrue(canTransfer, "canTransfer");
+
+        // ethRegistry.revokeRoles(tokenId, RegistryRolesLib.ROLE_CAN_TRANSFER_ADMIN, address(this));
+        // (parent, tokenId, owner, canTransfer) = universalHelper.findEmancipatedToken(name);
+        // assertEq(address(parent), address(ethRegistry), "parent2");
+        // assertEq(tokenId, ethRegistry.findTokenId(label), "tokenId2");
+        // assertEq(owner, address(this), "owner2");
+        // assertFalse(canTransfer, "canTransfer2");
+    }
+
+    function test_findEmancipatedToken_eth2LD_zeroRoles() external {
+        string memory label = "test"; // arbitrary
+        ethRegistry.register(
+            label,
+            address(this),
+            IRegistry(address(0)),
+            address(0),
+            0, // no roles
+            type(uint64).max
+        );
+        bytes memory name = NameCoder.ethName(label);
+
+        (IPermissionedRegistry parent, uint256 tokenId, address owner, bool canTransfer) =
+            universalHelper.findEmancipatedToken(name);
+        assertEq(address(parent), address(ethRegistry), "parent");
+        assertEq(tokenId, ethRegistry.findTokenId(label), "tokenId");
+        assertEq(owner, address(this), "owner");
+        assertFalse(canTransfer, "canTransfer");
     }
 
     ////////////////////////////////////////////////////////////////////////
