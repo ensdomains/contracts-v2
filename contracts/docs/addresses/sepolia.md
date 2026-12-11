@@ -4,36 +4,49 @@
 
 - **Network:** sepolia
 - **Chain ID:** 11155111
-- **Deployed at:** 2026-06-29T05:35:12.452Z
+- **Deployed at:** 2026-12-07T07:04:13.953Z
 
 | Contract | Address |
 | --- | --- |
-| ApprovedUpgradeGate | [0xc319c9efaae0bd01fec99b7f709fe41510a20595](https://sepolia.etherscan.io/address/0xc319c9efaae0bd01fec99b7f709fe41510a20595) |
-| BatchRegistrar | [0xfe2aab6df1cbff84534ce65d9e4a755ba02d6795](https://sepolia.etherscan.io/address/0xfe2aab6df1cbff84534ce65d9e4a755ba02d6795) |
-| ContractNamer | [0x68658a771044873906fc9b6e9f278ac5a0501342](https://sepolia.etherscan.io/address/0x68658a771044873906fc9b6e9f278ac5a0501342) |
-| DefaultReverseRegistrarAdapter | [0x1f7b9461d17d5cf43553253c6b78d252d9575954](https://sepolia.etherscan.io/address/0x1f7b9461d17d5cf43553253c6b78d252d9575954) |
-| DNSV1MirrorRootBatchRegistrar | [0x08c297214c7ea8de81e2d984d66dcc1684054037](https://sepolia.etherscan.io/address/0x08c297214c7ea8de81e2d984d66dcc1684054037) |
-| ENSV1Resolver | [0x5339161a7896ca9841ecc034a49edca40f7b9491](https://sepolia.etherscan.io/address/0x5339161a7896ca9841ecc034a49edca40f7b9491) |
-| ENSV2Resolver | [0x6f988f299926ce361450db390d66dd604dcd8b21](https://sepolia.etherscan.io/address/0x6f988f299926ce361450db390d66dd604dcd8b21) |
-| ETHRegistrar | [0xa4449a0dd2b83007553d9b1d28b583a46a805a30](https://sepolia.etherscan.io/address/0xa4449a0dd2b83007553d9b1d28b583a46a805a30) |
-| ETHRegistry | [0x67b728a792e789a8978b30cf1b3b641f19354b43](https://sepolia.etherscan.io/address/0x67b728a792e789a8978b30cf1b3b641f19354b43) |
-| ETHRenewerV1 | [0x1be516ae1b72765ae55bd5e9ca628c9058a1c622](https://sepolia.etherscan.io/address/0x1be516ae1b72765ae55bd5e9ca628c9058a1c622) |
-| Graveyard | [0x6f4bf58ac55e0018589b2d9734ed8bb82740124d](https://sepolia.etherscan.io/address/0x6f4bf58ac55e0018589b2d9734ed8bb82740124d) |
-| LabelStore | [0xb03524289c16424f71802a1794c29c7bd1b9f577](https://sepolia.etherscan.io/address/0xb03524289c16424f71802a1794c29c7bd1b9f577) |
-| LockedMigrationController | [0x681802eff57b83edce99d688c023ab1284495176](https://sepolia.etherscan.io/address/0x681802eff57b83edce99d688c023ab1284495176) |
+| BatchRegistrar | [0xd8b9a9238df9b3624089dec79ddd2ebe43f668b9](https://sepolia.etherscan.io/address/0xd8b9a9238df9b3624089dec79ddd2ebe43f668b9) |
+| BoxedENSURIRenderer | [0x22f0e42acc9e5348c7029bb2b43ddddd9bee16f6](https://sepolia.etherscan.io/address/0x22f0e42acc9e5348c7029bb2b43ddddd9bee16f6) |
+| ContractNamer | [0x6f29ff272c31f69f2ae7f203b53aa078ff2059c5](https://sepolia.etherscan.io/address/0x6f29ff272c31f69f2ae7f203b53aa078ff2059c5) |
+| DefaultReverseRegistrarAdapter | [0x5acba9ec61155bb73399fd10db66dd480419b9fa](https://sepolia.etherscan.io/address/0x5acba9ec61155bb73399fd10db66dd480419b9fa) |
+| DNSAliasResolver | [0x9f86c1ae1a76b24c052d5a8600bd91b0e24e650b](https://sepolia.etherscan.io/address/0x9f86c1ae1a76b24c052d5a8600bd91b0e24e650b) |
+| DNSSECGatewayProvider | [0xc0f6d3f874ae97639895a4392c80aec3b1f25f1b](https://sepolia.etherscan.io/address/0xc0f6d3f874ae97639895a4392c80aec3b1f25f1b) |
+| DNSTLDResolver | [0x03c022ad16fac585aa876572dc57834dbfddb51f](https://sepolia.etherscan.io/address/0x03c022ad16fac585aa876572dc57834dbfddb51f) |
+| DNSTXTResolver | [0x132a93ab3088fa1afd9898d54473d8fe09e71d13](https://sepolia.etherscan.io/address/0x132a93ab3088fa1afd9898d54473d8fe09e71d13) |
+| ENSURIRenderer | [0xe0e7b79388a30dfc4b7c32dc6e9679be35a732b7](https://sepolia.etherscan.io/address/0xe0e7b79388a30dfc4b7c32dc6e9679be35a732b7) |
+| ENSV1Resolver | [0x551480f1492c616526badad2c84ae3e13524c9f6](https://sepolia.etherscan.io/address/0x551480f1492c616526badad2c84ae3e13524c9f6) |
+| ENSV2Resolver | [0x81cdbb344f99a3467f0c1e00a6a14b4998a68b11](https://sepolia.etherscan.io/address/0x81cdbb344f99a3467f0c1e00a6a14b4998a68b11) |
+| ETHRegistrar | [0xcb652d346b20cddeccae9083bcf4b3a0a7999e4c](https://sepolia.etherscan.io/address/0xcb652d346b20cddeccae9083bcf4b3a0a7999e4c) |
+| ETHRegistry | [0x8883ad83d864b980e4e59616064435a3e4e13da0](https://sepolia.etherscan.io/address/0x8883ad83d864b980e4e59616064435a3e4e13da0) |
+| ETHRenewerV1 | [0x1deb5c9fbaeeaf507a812c955c62f456f439561c](https://sepolia.etherscan.io/address/0x1deb5c9fbaeeaf507a812c955c62f456f439561c) |
+| Graveyard | [0x561645a7a1a12da2224fcafbce6f53ba12aa38d6](https://sepolia.etherscan.io/address/0x561645a7a1a12da2224fcafbce6f53ba12aa38d6) |
+| HCAOwnerAndSessionValidator | [0xd7b6f9a5778354791184ebdac88c68e8d737730a](https://sepolia.etherscan.io/address/0xd7b6f9a5778354791184ebdac88c68e8d737730a) |
+| HCAUpgradeSet | [0xa927f37240538f30a60ff5dc721741a08c6babd4](https://sepolia.etherscan.io/address/0xa927f37240538f30a60ff5dc721741a08c6babd4) |
+| LabelStore | [0xe27be035df66c5b480f518b583a80b154a6d70a8](https://sepolia.etherscan.io/address/0xe27be035df66c5b480f518b583a80b154a6d70a8) |
+| LockedMigrationController | [0x9d922711a70a824c56aeebf23cee08b016779d7f](https://sepolia.etherscan.io/address/0x9d922711a70a824c56aeebf23cee08b016779d7f) |
 | ManagedUniversalResolverProxy | [0x6d80F2172CFdEc5730fE683860C33d26fC42e6F1](https://sepolia.etherscan.io/address/0x6d80F2172CFdEc5730fE683860C33d26fC42e6F1) |
-| MigrationHelper | [0xd54a53c1567b26f9653c8565dccc39bceb6ab327](https://sepolia.etherscan.io/address/0xd54a53c1567b26f9653c8565dccc39bceb6ab327) |
-| MockDAI | [0xe33a01a41ee4a68616b5278183aa88808326ed8e](https://sepolia.etherscan.io/address/0xe33a01a41ee4a68616b5278183aa88808326ed8e) |
-| MockUSDC | [0xd3322b29a7bdee707d1684676f149bf41aa3422f](https://sepolia.etherscan.io/address/0xd3322b29a7bdee707d1684676f149bf41aa3422f) |
-| PermissionedResolverImpl | [0x7e4b2d59938930168024201752ee5503df402303](https://sepolia.etherscan.io/address/0x7e4b2d59938930168024201752ee5503df402303) |
-| PublicResolverSet | [0x24be557df149980a52241dd78a376d78f73689a5](https://sepolia.etherscan.io/address/0x24be557df149980a52241dd78a376d78f73689a5) |
-| PublicResolverV2 | [0xd25f66dd4ff61486c2c5c1e6201a23576698d3df](https://sepolia.etherscan.io/address/0xd25f66dd4ff61486c2c5c1e6201a23576698d3df) |
-| ReverseRegistrarAdapter | [0x94e64e29e25533f93ba0a430646ae42cb47bf8f3](https://sepolia.etherscan.io/address/0x94e64e29e25533f93ba0a430646ae42cb47bf8f3) |
-| RootRegistry | [0x11b5bfbe9078d826b1edbdd1cfc12f5828d9f50c](https://sepolia.etherscan.io/address/0x11b5bfbe9078d826b1edbdd1cfc12f5828d9f50c) |
-| StandardRentPriceOracle | [0x09340d50a6489e7bfb2959acc4e32bcbc401e203](https://sepolia.etherscan.io/address/0x09340d50a6489e7bfb2959acc4e32bcbc401e203) |
-| UniversalResolverV2 | [0x85edf8b6b7d4211e2b07aa687506b746357b92cf](https://sepolia.etherscan.io/address/0x85edf8b6b7d4211e2b07aa687506b746357b92cf) |
-| UnlockedMigrationController | [0xd021a69db7f9e276a59cbbccf06e7f1e5434215c](https://sepolia.etherscan.io/address/0xd021a69db7f9e276a59cbbccf06e7f1e5434215c) |
+| MigrationHelper | [0x20abfac81b953bf291422e167bd30de978c9a0af](https://sepolia.etherscan.io/address/0x20abfac81b953bf291422e167bd30de978c9a0af) |
+| MockDAI | [0x2a1bbd2b307672e848de4b3de9360b0e3407155e](https://sepolia.etherscan.io/address/0x2a1bbd2b307672e848de4b3de9360b0e3407155e) |
+| MockUSDC | [0xf1ec463d35890e30a0cc58250db3d10da59966d6](https://sepolia.etherscan.io/address/0xf1ec463d35890e30a0cc58250db3d10da59966d6) |
+| PermissionedResolverImpl | [0x2d686e0a740e7bae291e2ebb342f0222a1ccfe9c](https://sepolia.etherscan.io/address/0x2d686e0a740e7bae291e2ebb342f0222a1ccfe9c) |
+| PublicResolverSet | [0xbec5cda9e4fa356680779ef7a7a94b7743a0a56e](https://sepolia.etherscan.io/address/0xbec5cda9e4fa356680779ef7a7a94b7743a0a56e) |
+| PublicResolverV2 | [0x744da9061f3bfb2e4fbfbc76d312b590126b471c](https://sepolia.etherscan.io/address/0x744da9061f3bfb2e4fbfbc76d312b590126b471c) |
+| RegistryUpgradeSet | [0xdd03050e430610faa55c0da52eb6577fa03279c3](https://sepolia.etherscan.io/address/0xdd03050e430610faa55c0da52eb6577fa03279c3) |
+| ReverseRegistrarAdapter | [0xd882ee8e4fae38eb6ba86dfb7c858c57a7548550](https://sepolia.etherscan.io/address/0xd882ee8e4fae38eb6ba86dfb7c858c57a7548550) |
+| RootBatchRegistrar | [0x4fb3a04e33f403bb2a9598091f73b72f3e6ef662](https://sepolia.etherscan.io/address/0x4fb3a04e33f403bb2a9598091f73b72f3e6ef662) |
+| RootRegistry | [0x256e2630f8d137066320be9c5cd8fa9766e428f0](https://sepolia.etherscan.io/address/0x256e2630f8d137066320be9c5cd8fa9766e428f0) |
+| StandaloneHCAFactory | [0x28fff1372621b49a54f21b68baa77991ba7abf5a](https://sepolia.etherscan.io/address/0x28fff1372621b49a54f21b68baa77991ba7abf5a) |
+| StandaloneHCAImplementation | [0x33a32aecf5309da11d03bf21478e6b7c41d9f75e](https://sepolia.etherscan.io/address/0x33a32aecf5309da11d03bf21478e6b7c41d9f75e) |
+| StandardRentPriceOracle | [0xf8ab1ff8590e48577aa37932efe504a68af79998](https://sepolia.etherscan.io/address/0xf8ab1ff8590e48577aa37932efe504a68af79998) |
+| TemporaryDNSRegistrar | [0x63f2e39ce06851185eba8cd85d7a2ca249a35d63](https://sepolia.etherscan.io/address/0x63f2e39ce06851185eba8cd85d7a2ca249a35d63) |
+| UniversalHelper | [0x11965c28990f0004ee4bc83a00421bd6e1b8e4f1](https://sepolia.etherscan.io/address/0x11965c28990f0004ee4bc83a00421bd6e1b8e4f1) |
+| UniversalResolverV1 | [0x1a5865c41a14a0865a5465d97c4c6168a12516d7](https://sepolia.etherscan.io/address/0x1a5865c41a14a0865a5465d97c4c6168a12516d7) |
+| UniversalResolverV2 | [0x9dbc433205fb8611bd8a31d1b7d851e29a3e02ee](https://sepolia.etherscan.io/address/0x9dbc433205fb8611bd8a31d1b7d851e29a3e02ee) |
+| UnlockedMigrationController | [0x2ef97622168416501795149d14ca7c7ae9f5bd47](https://sepolia.etherscan.io/address/0x2ef97622168416501795149d14ca7c7ae9f5bd47) |
 | UpgradableUniversalResolverProxy | [0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe](https://sepolia.etherscan.io/address/0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe) |
-| UserRegistryImpl | [0x840fa461059862ea466a711e8c98c8de732061c0](https://sepolia.etherscan.io/address/0x840fa461059862ea466a711e8c98c8de732061c0) |
-| VerifiableFactory | [0x118bc31a50d559f7015a8da26d54b3b030cdb70f](https://sepolia.etherscan.io/address/0x118bc31a50d559f7015a8da26d54b3b030cdb70f) |
-| WrapperRegistryImpl | [0xcf9f4863a1b44216cfc0be65f4e47b2b9a043924](https://sepolia.etherscan.io/address/0xcf9f4863a1b44216cfc0be65f4e47b2b9a043924) |
+| UserRegistryImpl | [0xfbf40d9eb1938c88609144c0307343a0ff42d1f1](https://sepolia.etherscan.io/address/0xfbf40d9eb1938c88609144c0307343a0ff42d1f1) |
+| VerifiableFactory | [0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e](https://sepolia.etherscan.io/address/0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e) |
+| WrapperRegistryImpl | [0x5e3f47539c2f3792a8ebf71e420f957ddf07f5dc](https://sepolia.etherscan.io/address/0x5e3f47539c2f3792a8ebf71e420f957ddf07f5dc) |

@@ -5,7 +5,6 @@ import {
   type Address,
   encodeAbiParameters,
   type Hex,
-  namehash,
   zeroAddress,
 } from "viem";
 import {
@@ -16,7 +15,7 @@ import {
   SEC_PER_YEAR,
   GRACE_PERIOD_V2,
 } from "../../script/deploy-constants.js";
-import { migrationDataComponents } from "../../script/migration.js";
+import { migrationDataComponents } from "../../script/migrate.js";
 import { expect, expectVar } from "../utils/expectVar.js";
 import {
   COIN_TYPE_ETH,
@@ -24,6 +23,8 @@ import {
   getLabelAt,
   getParentName,
   idFromLabel,
+  labelhash,
+  namehash,
 } from "../utils/utils.js";
 import {
   bundleCalls,
@@ -45,7 +46,7 @@ const defaultProfile = {
 } as const satisfies Partial<KnownProfile>;
 
 describe("Migration", () => {
-  const { env, setupEnv } = process.env.TEST_GLOBALS!;
+  const { env, setupEnv } = process.TEST_GLOBALS!;
 
   setupEnv({
     resetOnEach: true,
@@ -110,7 +111,7 @@ describe("Migration", () => {
       await env.v1.PublicResolver.write.multicall(
         [
           makeResolutions({ name: this.name, ...defaultProfile }).map(
-            (x) => x.write,
+            (x) => x.writeV1,
           ),
         ],
         { account: this.account },
@@ -204,7 +205,10 @@ describe("Migration", () => {
         { account },
       );
       await env.v2.ETHRenewerV1.write.renew(
-        [label, duration, env.erc20.MockUSDC.address, namehash("referrer")],
+        [
+          { label, duration, referrer: namehash("referrer") },
+          env.erc20.MockUSDC.address,
+        ],
         { account },
       );
     }
@@ -240,6 +244,18 @@ describe("Migration", () => {
       return env.v1.NameWrapper.write.setFuses([this.namehash, fuses], {
         account: this.account,
       });
+    }
+    unwrap(nodeOwner = this.account.address) {
+      const parentName = getParentName(this.name);
+      return parentName === "eth"
+        ? env.v1.NameWrapper.write.unwrapETH2LD(
+            [labelhash(this.label), this.account.address, nodeOwner],
+            { account: this.account },
+          )
+        : env.v1.NameWrapper.write.unwrap(
+            [namehash(parentName), labelhash(this.label), nodeOwner],
+            { account: this.account },
+          );
     }
     override async migrate(args: MigrateArgs) {
       return env.waitFor(
@@ -333,7 +349,7 @@ describe("Migration", () => {
         target = x.wrapperRegistry().address;
       }
       for (const x of v) {
-        const registry = await env.v2.UniversalResolver.read.findExactRegistry([
+        const registry = await env.v2.UniversalHelper.read.findExactRegistry([
           dnsEncodeName(x.name),
         ]);
         expectVar({ registry }).toEqualAddress(x.wrapperRegistry().address);
@@ -486,7 +502,7 @@ describe("Migration", () => {
       await unwrapped.checkMigrated();
       await resolver.write.multicall([
         makeResolutions({ name: unwrapped.name, ...defaultProfile }).map(
-          (x) => x.write,
+          (x) => x.writeV2,
         ),
       ]);
       await unwrapped.checkResolution();
@@ -698,6 +714,32 @@ describe("Migration", () => {
       await detachedChild.checkResolution();
     });
 
+    it("migrate abandoned child", async () => {
+      const locked = await registerWrapped({ fuses: FUSES.CANNOT_UNWRAP });
+      const abandonedChild = await locked.createChild({
+        fuses: FUSES.PARENT_CANNOT_CONTROL,
+      });
+      await abandonedChild.setupPublicResolver();
+      await abandonedChild.checkResolution();
+      await abandonedChild.unwrap(); // cannot unwrap to zeroAddress
+      await locked.migrate({
+        target: env.v2.LockedMigrationController.address,
+      });
+      // name cannot be registered
+      // child is PCC and cannot be rewrapped => can never be migrated
+      const lockedRegistry = locked.wrapperRegistry();
+      expect(
+        lockedRegistry.write.register([
+          abandonedChild.label,
+          abandonedChild.account.address,
+          zeroAddress,
+          zeroAddress,
+          0n,
+          MAX_EXPIRY,
+        ]),
+      ).rejects.toThrow("NameRequiresMigration");
+    });
+
     it("unmigrated locked child", async () => {
       const locked = await registerWrapped({ fuses: FUSES.CANNOT_UNWRAP });
       const lockedChild = await locked.createChild({
@@ -803,12 +845,10 @@ describe("Migration", () => {
       await lockedChild.migrate({
         target: lockedRegistry.address,
       });
-      const state = await lockedRegistry.read.getState([
+      const expiry = await lockedRegistry.read.getExpiry([
         idFromLabel(lockedChild.label),
       ]);
-      await lockedRegistry.write.renew([state.tokenId, state.expiry + 1n], {
-        account: lockedChild.account,
-      });
+      expectVar({ expiry }).toStrictEqual(MAX_EXPIRY);
     });
 
     it("invalid owner", async () => {

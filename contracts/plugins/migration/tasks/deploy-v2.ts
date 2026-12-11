@@ -1,6 +1,11 @@
 import type { NewTaskActionFunction } from "hardhat/types/tasks";
 
-import { deployV2, parseMigrationNetwork } from "../../../script/migration.js";
+import { parseMigrationNetwork } from "../../../script/migrations/plumbing.js";
+
+import {
+  deployV2,
+  requireDeferredSeparateSigners,
+} from "../../../script/migrate.js";
 import { createSnapshot, saveSnapshotFile } from "./snapshot-utils.js";
 import {
   isTenderlyVirtualRpc,
@@ -54,9 +59,24 @@ const action: NewTaskActionFunction<DeployV2TaskArgs> = async (args, hre) => {
         ? { owner: undefined, ownerPrivateKey: undefined }
         : {};
 
+    await requireDeferredSeparateSigners({
+      network: migrationNetwork,
+      rpcUrl,
+      provider: connection.provider,
+      chainId: args.chainId || undefined,
+      deployer: signers.deployer,
+      owner: "owner" in ownerOverride ? undefined : signers.owner,
+      v1Owner: signers.v1Owner,
+      deferV1OwnerTransactions: args.deferV1OwnerTransactions,
+    });
+
     if (args.snapshotFile !== "") {
       const snapshotId = await createSnapshot(connection.provider);
-      await saveSnapshotFile(args.snapshotFile, snapshotId, connection.networkName);
+      await saveSnapshotFile(
+        args.snapshotFile,
+        snapshotId,
+        connection.networkName,
+      );
       console.log(`pre-deploy snapshot: ${snapshotId}`);
       console.log(`snapshot file: ${args.snapshotFile}`);
     }
@@ -73,9 +93,11 @@ const action: NewTaskActionFunction<DeployV2TaskArgs> = async (args, hre) => {
       saveDeployments: args.saveDeployments,
       tags: args.tags === "" ? undefined : args.tags.split(",").filter(Boolean),
       tenderly: isTenderlyVirtualRpc(rpcUrl),
-      includeTestnetPremigrationRegistrar: args.includeTestnetPremigrationRegistrar,
+      includeTestnetPremigrationRegistrar:
+        args.includeTestnetPremigrationRegistrar,
       deferV1OwnerTransactions: args.deferV1OwnerTransactions,
-      deferredV1OwnerTransactionsFile: args.deferredV1OwnerTransactionsFile || undefined,
+      deferredV1OwnerTransactionsFile:
+        args.deferredV1OwnerTransactionsFile || undefined,
       impersonateV1Owner: args.impersonateLegacyOwner,
       rpcCompatibility: true,
       debugRpc: args.debugRpc,
