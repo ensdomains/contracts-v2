@@ -184,7 +184,7 @@
   "deployedLinkReferences": {},
   "immutableReferences": {},
   "inputSourceName": "project/src/universalResolver/UpgradableUniversalResolverProxy.sol",
-  "buildInfoId": "solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7",
+  "buildInfoId": "solc-0_8_25-2cc3ba2814de29223832020909d06d338737b82d",
   "devdoc": {
     "errors": {
       "CallerNotAdmin()": [

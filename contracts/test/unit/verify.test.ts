@@ -7,6 +7,7 @@ import { keccak256, toBytes } from "viem";
 import {
   backfillSourceContent,
   etherscanRefusals,
+  isProxyView,
   parseArgs,
   recordFiles,
   selectTargets,
@@ -148,5 +149,44 @@ describe("--contract", () => {
     expect(() => selectTargets([target(dir)], ["Missing"])).toThrow(
       "no record named Missing",
     );
+  });
+});
+
+describe("isProxyView", () => {
+  const deploymentSet = (records: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), "verify-proxy-"));
+    for (const [name, address] of Object.entries(records)) {
+      writeFileSync(join(dir, `${name}.json`), JSON.stringify({ address }));
+    }
+    return dir;
+  };
+
+  it("recognises a record that shares its address with its proxy record", () => {
+    const dir = deploymentSet({
+      Controller: "0xAbC1",
+      Controller_Proxy: "0xabc1",
+      Controller_Implementation: "0xdef2",
+    });
+    expect(isProxyView(dir, "Controller", "0xAbC1")).toBe(true);
+  });
+
+  it("keeps a record with no proxy record", () => {
+    const dir = deploymentSet({ Plain: "0xabc1" });
+    expect(isProxyView(dir, "Plain", "0xabc1")).toBe(false);
+  });
+
+  it("keeps a record whose proxy record sits at another address", () => {
+    const dir = deploymentSet({ Moved: "0xabc1", Moved_Proxy: "0x9999" });
+    expect(isProxyView(dir, "Moved", "0xabc1")).toBe(false);
+  });
+
+  it("keeps the proxy and implementation records themselves", () => {
+    const dir = deploymentSet({
+      Controller: "0xabc1",
+      Controller_Proxy: "0xabc1",
+      Controller_Implementation: "0xdef2",
+    });
+    expect(isProxyView(dir, "Controller_Proxy", "0xabc1")).toBe(false);
+    expect(isProxyView(dir, "Controller_Implementation", "0xdef2")).toBe(false);
   });
 });

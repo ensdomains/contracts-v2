@@ -121,6 +121,18 @@ export function recordFiles(dir: string, contracts: readonly string[]) {
   );
 }
 
+/// Whether a record describes a proxied contract by pairing the proxy's address
+/// with the implementation's code. Rocketh writes such a record beside the
+/// separate proxy and implementation records. The code it holds is not the code
+/// at its address, so Sourcify cannot match it; the other two records cover the
+/// address and the implementation.
+export function isProxyView(dir: string, name: string, address: string) {
+  const proxyFile = join(dir, `${name}_Proxy.json`);
+  if (!existsSync(proxyFile)) return false;
+  const proxy: Artifact = JSON.parse(readFileSync(proxyFile, "utf8"));
+  return proxy.address?.toLowerCase() === address.toLowerCase();
+}
+
 /// The deployment sets that hold any of the named contracts, or every set when
 /// none is named. A name that no set holds is refused, so a misspelt name fails
 /// instead of verifying nothing.
@@ -393,6 +405,12 @@ async function verifyOnSourcify({
       readFileSync(join(srcDir, file), "utf8"),
     );
     try {
+      if (isProxyView(srcDir, name, artifact.address)) {
+        console.log(
+          `${name}: covered by its proxy and implementation records, skipping`,
+        );
+        continue;
+      }
       const metadata = usableMetadata(artifact.metadata);
       if (!metadata) {
         console.log(`${name}: deployed without usable metadata, skipping`);

@@ -1,5 +1,5 @@
 {
-  "address": "0x4cdedc6b514a6bc9b64854dfe2d6849d5b1369a6",
+  "address": "0x4fb3a04e33f403bb2a9598091f73b72f3e6ef662",
   "abi": [
     {
       "inputs": [
@@ -145,7 +145,7 @@
   "linkReferences": {},
   "deployedLinkReferences": {},
   "immutableReferences": {
-    "64412": [
+    "65499": [
       {
         "length": 32,
         "start": 130
@@ -165,7 +165,7 @@
     ]
   },
   "inputSourceName": "project/src/registrar/BatchRegistrar.sol",
-  "buildInfoId": "solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7",
+  "buildInfoId": "solc-0_8_25-2cc3ba2814de29223832020909d06d338737b82d",
   "devdoc": {
     "errors": {
       "InputLengthMismatch()": [
@@ -233,7 +233,7 @@
   "storageLayout": {
     "storage": [
       {
-        "astId": 35298,
+        "astId": 35897,
         "contract": "project/src/registrar/BatchRegistrar.sol:BatchRegistrar",
         "label": "_owner",
         "offset": 0,
@@ -269,15 +269,15 @@
     "notice": "Simple batch registration contract for pre-migration of ENS names.         Only the owner can invoke batch registration.",
     "version": 1
   },
-  "argsData": "0x000000000000000000000000b458d6a3a77919449d03e7a6903c26827c1ec43f00000000000000000000000084d3a426d4e12e955d1df95db0b24fe26afe39d3",
+  "argsData": "0x000000000000000000000000256e2630f8d137066320be9c5cd8fa9766e428f000000000000000000000000084d3a426d4e12e955d1df95db0b24fe26afe39d3",
   "transaction": {
-    "hash": "0x524b9c2822f61aef8ccdf4ba3c269fc55b246b96974b947d089b66729bbf4b61",
-    "nonce": "0xf6b",
+    "hash": "0x6a0e1c1fbf67b1854d8f041c721743f4d4fd2c4f602c27b44b591bcfb7747de6",
+    "nonce": "0x10ac",
     "origin": "0x84d3a426d4e12e955d1df95db0b24fe26afe39d3"
   },
   "receipt": {
-    "blockHash": "0xb2c670eb5168a0351628ea93276f0c3aa07047a2d2b5f19f715f4caa3a4d162b",
-    "blockNumber": "0xb45d24",
-    "transactionIndex": "0x60"
+    "blockHash": "0x40d8179e35bfcfe8102707502cfbae2887db94aa3347ac156a7559b452fc3e9c",
+    "blockNumber": "0xbb7c84",
+    "transactionIndex": "0xa5"
   }
 }

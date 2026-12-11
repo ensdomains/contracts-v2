@@ -55,6 +55,18 @@ export const MAINNET_DAI =
 export const SEPOLIA_USDC =
   "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238" as const;
 
+// The NameWrapper-aware v1 public resolvers on each public network. Locked names
+// on any of them are re-pointed at the v2 PublicResolver during migration.
+export const MAINNET_WRAPPER_AWARE_PUBLIC_RESOLVERS = [
+  "0x231b0Ee14048e9dCcD1d247744d114a4EB5E8E63", // PublicResolverV3
+  "0xF29100983E058B709F3D539b0c765937B804AC15", // PublicResolverV4
+] as const;
+export const SEPOLIA_WRAPPER_AWARE_PUBLIC_RESOLVERS = [
+  "0x8FADE66B79cC9f707aB26799354482EB93a5B7dD",
+  "0x8948458626811dd0c23EB25Cc74291247077cC51",
+  "0xE99638b40E4Fff0129D56f03b55b6bbC4BBE49b5",
+] as const;
+
 interface Flags {
   [key: string]: bigint | Flags;
 }
