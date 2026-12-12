@@ -27,7 +27,7 @@ interface IL2ReverseRegistrar {
 
     /// @notice Sets the `nameForAddr()` record for the contract provided using a signature.
     /// @param claim The claim to set the name for.
-    /// @param namer The namer of the contract (via `Ownable` or `IContractNamer`).
+    /// @param namer The namer of the contract according to `AccountNamerLib`.
     /// @param signature The signature of an address that will return true on isValidSignature for the owner.
     function setNameForContractWithSignature(
         NameClaim calldata claim,
