@@ -1,5 +1,5 @@
 {
-  "address": "0x4d7f0349dffb8e7bed9ffba1b9e45f7ecbd4f0f8",
+  "address": "0xe0e7b79388a30dfc4b7c32dc6e9679be35a732b7",
   "abi": [
     {
       "inputs": [
@@ -192,7 +192,7 @@
   "deployedLinkReferences": {},
   "immutableReferences": {},
   "inputSourceName": "project/src/registry/StaticURIRenderer.sol",
-  "buildInfoId": "solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7",
+  "buildInfoId": "solc-0_8_25-2cc3ba2814de29223832020909d06d338737b82d",
   "devdoc": {
     "errors": {
       "OwnableInvalidOwner(address)": [
@@ -263,7 +263,7 @@
   "storageLayout": {
     "storage": [
       {
-        "astId": 35298,
+        "astId": 35897,
         "contract": "project/src/registry/StaticURIRenderer.sol:StaticURIRenderer",
         "label": "_owner",
         "offset": 0,
@@ -271,7 +271,7 @@
         "type": "t_address"
       },
       {
-        "astId": 69455,
+        "astId": 70574,
         "contract": "project/src/registry/StaticURIRenderer.sol:StaticURIRenderer",
         "label": "PREFIX",
         "offset": 0,
@@ -279,7 +279,7 @@
         "type": "t_string_storage"
       },
       {
-        "astId": 69458,
+        "astId": 70577,
         "contract": "project/src/registry/StaticURIRenderer.sol:StaticURIRenderer",
         "label": "AFTER_REGISTRY",
         "offset": 0,
@@ -287,7 +287,7 @@
         "type": "t_string_storage"
       },
       {
-        "astId": 69461,
+        "astId": 70580,
         "contract": "project/src/registry/StaticURIRenderer.sol:StaticURIRenderer",
         "label": "AFTER_TOKEN",
         "offset": 0,
@@ -329,13 +329,13 @@
   },
   "argsData": "0x00000000000000000000000084d3a426d4e12e955d1df95db0b24fe26afe39d3000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000000000000000000000000000000000000000e00000000000000000000000000000000000000000000000000000000000000120000000000000000000000000000000000000000000000000000000000000002768747470733a2f2f6d657461646174612e656e732e646f6d61696e732f7365706f6c69612f30780000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000012f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000052e6a736f6e000000000000000000000000000000000000000000000000000000",
   "transaction": {
-    "hash": "0x68510eb96aed8d92d77b54cde92f88e92b75cf9d4c06982ca69c16e5fd442d6f",
-    "nonce": "0xf5d",
+    "hash": "0x0e7130534f1156955e42da486b9da9108d356750d95b5271292464f7807d5cb8",
+    "nonce": "0x10a0",
     "origin": "0x84d3a426d4e12e955d1df95db0b24fe26afe39d3"
   },
   "receipt": {
-    "blockHash": "0x31c577c823f78ce87f5b2d7e57bfa94616196ce7bc3b8e551708ed01eb5494c6",
-    "blockNumber": "0xb45cff",
-    "transactionIndex": "0x88"
+    "blockHash": "0xb62e5cf9093ec0ab67d1c0f7549450dd35beb7232067d54c7404a7ac0baa941e",
+    "blockNumber": "0xbb7c73",
+    "transactionIndex": "0x86"
   }
 }
