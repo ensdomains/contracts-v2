@@ -17,6 +17,7 @@ import {
   defineChain,
   getAddress,
   http,
+  type Abi,
   type Address,
   type Chain,
 } from "viem";
@@ -424,3 +425,31 @@ export async function waitForSuccessfulReceipt(
   }
   return receipt;
 }
+
+/// Reads contract state as of a block, normally the one a write was just mined in.
+/// A load-balanced RPC can answer a read at the latest block from a node that has
+/// not seen that write yet, so a check made straight after it would report the old
+/// state. A node that lacks the block refuses the read instead, and the read is
+/// retried until one that has it answers. Without a block, it reads the latest state.
+export async function readContractAtBlock<T>(
+  client: ReturnType<typeof publicClient>,
+  params: {
+    address: Address;
+    abi: Abi;
+    functionName: string;
+    args?: readonly unknown[];
+  },
+  blockNumber: bigint | undefined,
+  retry: { attempts: number; delayMs: number } = READ_AT_BLOCK_RETRY,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return (await client.readContract({ ...params, blockNumber })) as T;
+    } catch (error) {
+      if (blockNumber === undefined || attempt >= retry.attempts) throw error;
+      await new Promise((resolve) => setTimeout(resolve, retry.delayMs));
+    }
+  }
+}
+
+const READ_AT_BLOCK_RETRY = { attempts: 10, delayMs: 3_000 };
