@@ -246,6 +246,36 @@ describe("archiveExistingDeploymentNamespace", () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatch(/^sepolia-\d{8}-r1$/);
   });
+
+  it("moves the ad-hoc namespace beside the archive", () => {
+    writeFileSync(join(target, "MockDAI.json"), "{}");
+    mkdirSync(join(root, `${ENVIRONMENT}-adhoc`));
+    writeFileSync(
+      join(root, `${ENVIRONMENT}-adhoc`, "UserRegistryImpl.json"),
+      "{}",
+    );
+
+    archiveExistingDeploymentNamespace(root, ENVIRONMENT);
+
+    const entries = readdirSync(root).sort();
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatch(/^sepolia-\d{8}-r1$/);
+    expect(entries[1]).toBe(`${entries[0]}-adhoc`);
+    expect(
+      existsSync(join(root, entries[1], "UserRegistryImpl.json")),
+    ).toBeTrue();
+  });
+
+  it("leaves the ad-hoc namespace when nothing is archived", () => {
+    mkdirSync(join(root, `${ENVIRONMENT}-adhoc`));
+
+    archiveExistingDeploymentNamespace(root, ENVIRONMENT);
+
+    expect(readdirSync(root).sort()).toEqual([
+      ENVIRONMENT,
+      `${ENVIRONMENT}-adhoc`,
+    ]);
+  });
 });
 
 describe("isPinnedMockBuild", () => {

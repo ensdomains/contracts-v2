@@ -6,10 +6,10 @@ import {
   writeDeploymentNamespace,
   writeDeploymentRecord,
 } from "../utils/deploymentArtifacts.js";
-import { getAddress, type Address } from "viem";
+import { concat, getAddress, parseAbi, toHex, type Address } from "viem";
 
 import { DEPLOYMENT_ROLES, ROLES } from "../../script/deploy-constants.js";
-import { verifyV2Roles } from "../../script/migrate.js";
+import { retirePreviousV2Roles, verifyV2Roles } from "../../script/migrate.js";
 import { idFromLabel } from "../utils/utils.js";
 
 const TEST_TIMEOUT_MS = 120_000;
@@ -25,7 +25,14 @@ const AUDITED_DEPLOYMENTS = [
   "ETHRenewerV1",
   "UnlockedMigrationController",
   "LockedMigrationController",
+  "TemporaryDNSRegistrar",
 ] as const;
+
+const SUFFIX_LIST_ABI = parseAbi([
+  "function owner() view returns (address)",
+  "function addPublicSuffixes(bytes[] names)",
+]);
+const DNS_REGISTRAR_ABI = parseAbi(["function syncTLD(string label)"]);
 
 describe("v2 role audit", () => {
   const { env, setupEnv } = process.TEST_GLOBALS!;
@@ -40,11 +47,11 @@ describe("v2 role audit", () => {
 
   // Writes the deployment records the audit resolves addresses from. Only contracts
   // this devnet actually deployed are written, so the audit sees the real set.
-  function writeDeploymentArtifacts() {
+  function writeDeploymentArtifacts(namespace = NAMESPACE) {
     rmSync(deploymentsDir, { recursive: true, force: true });
     writeDeploymentNamespace(
       deploymentsDir,
-      NAMESPACE,
+      namespace,
       AUDITED_DEPLOYMENTS.flatMap((name) => {
         const deployment = env.rocketh.deployments[name];
         return deployment ? [[name, deployment] as const] : [];
@@ -335,4 +342,148 @@ describe("v2 role audit", () => {
     },
     TEST_TIMEOUT_MS,
   );
+
+  it(
+    "expects the grants a TLD sync makes, whoever sends it",
+    async () => {
+      writeDeploymentArtifacts();
+      const label = "roleaudittld";
+      const suffixList = env.rocketh.deployments.SimplePublicSuffixList;
+      const dnsRegistrar = env.rocketh.deployments.TemporaryDNSRegistrar;
+      if (!suffixList || !dnsRegistrar) return;
+
+      const suffixOwner = await env.client.readContract({
+        address: suffixList.address,
+        abi: SUFFIX_LIST_ABI,
+        functionName: "owner",
+      });
+      await env.client.impersonateAccount({ address: suffixOwner });
+      await env.waitFor(
+        env.client.writeContract({
+          address: suffixList.address,
+          abi: SUFFIX_LIST_ABI,
+          functionName: "addPublicSuffixes",
+          args: [
+            [concat([toHex(label.length, { size: 1 }), toHex(label), "0x00"])],
+          ],
+          account: suffixOwner,
+          chain: env.client.chain,
+        }),
+      );
+      await env.waitFor(
+        env.client.writeContract({
+          address: dnsRegistrar.address,
+          abi: DNS_REGISTRAR_ABI,
+          functionName: "syncTLD",
+          args: [label],
+          account: env.namedAccounts.user,
+          chain: env.client.chain,
+        }),
+      );
+
+      const findings = await audit({ reportOnly: true });
+      const rootFindings = findings.filter((finding) =>
+        finding.kind === "unexpected"
+          ? finding.holder.contract === "RootRegistry"
+          : finding.expectation.contract === "RootRegistry",
+      );
+      expect(rootFindings).toEqual([]);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  describe("retiring a superseded deployment", () => {
+    const ARCHIVE = `${NAMESPACE}-20260101-r1`;
+    const retired = [
+      ["ETHRegistry", "ETHRegistrar"],
+      ["ETHRegistry", "BatchRegistrar"],
+      ["ETHRegistry", "ETHRenewerV1"],
+      ["ETHRegistry", "UnlockedMigrationController"],
+      ["ETHRegistry", "LockedMigrationController"],
+      ["RootRegistry", "TemporaryDNSRegistrar"],
+    ] as const;
+
+    function retire(overrides: Record<string, unknown> = {}) {
+      return retirePreviousV2Roles({
+        network: NETWORK,
+        rpcUrl: `http://${env.hostPort}`,
+        chainId: "1",
+        deploymentsDir,
+        namespaces: [ARCHIVE],
+        impersonateAccount: env.namedAccounts.deployer.address,
+        ...overrides,
+      });
+    }
+
+    async function heldRoles(
+      registry: "ETHRegistry" | "RootRegistry",
+      name: string,
+    ) {
+      const deployment = env.rocketh.deployments[name];
+      return deployment
+        ? env.v2[registry].read.roles([0n, deployment.address])
+        : 0n;
+    }
+
+    it(
+      "revokes every root role its contracts hold on its registries",
+      async () => {
+        writeDeploymentArtifacts(ARCHIVE);
+        const before = await Promise.all(
+          retired.map(([registry, name]) => heldRoles(registry, name)),
+        );
+        expect(before.some((roles) => roles !== 0n)).toBe(true);
+
+        await retire();
+
+        for (const [registry, name] of retired) {
+          expect(await heldRoles(registry, name)).toBe(0n);
+        }
+        expect(
+          await env.v2.ETHRegistry.read.roles([
+            0n,
+            env.namedAccounts.deployer.address,
+          ]),
+        ).not.toBe(0n);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "reports what a signer without the admin roles cannot revoke",
+      async () => {
+        writeDeploymentArtifacts(ARCHIVE);
+
+        await expect(
+          retire({ impersonateAccount: env.namedAccounts.user.address }),
+        ).rejects.toThrow(/roles left in place:[\s\S]*cannot revoke its roles/);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "refuses the namespace being deployed to",
+      async () => {
+        writeDeploymentArtifacts(ARCHIVE);
+
+        await expect(retire({ namespaces: [NAMESPACE] })).rejects.toThrow(
+          /namespace being deployed to/,
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "refuses a namespace sharing the active namespace's registries",
+      async () => {
+        writeDeploymentArtifacts(ARCHIVE);
+        writeDeploymentNamespace(deploymentsDir, NAMESPACE, [
+          ["ETHRegistry", env.rocketh.deployments.ETHRegistry!] as const,
+        ]);
+
+        await expect(retire()).rejects.toThrow(/is the one mainnet uses/);
+      },
+      TEST_TIMEOUT_MS,
+    );
+  });
 });
