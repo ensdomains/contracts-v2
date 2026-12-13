@@ -1,8 +1,12 @@
+import type { Address } from "viem";
+
 export const MAX_EXPIRY = (1n << 64n) - 1n; // see: DatastoreUtils.sol
 
 export const LOCAL_BATCH_GATEWAY_URL = "x-batch-gateway:true";
 export const DEPLOYED_UNIVERSAL_RESOLVER_PROXY =
   "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe" as const;
+
+export const NATIVE_ETH = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE" as const;
 
 // ENS DAO Wallet (wallet.ensdao.eth)
 export const DAO_WALLET = "0xFe89cc7aBB2C4183683ab71653C4cdc9B02D44b7" as const;
@@ -23,9 +27,28 @@ export const DAO_SECURITY_COUNCIL_SAFE =
 // Networks whose top URP already fronts a long-lived intermediate (managed) URP
 // whose admin we control, keyed by network name. On these networks a fresh v2
 // deployment reuses the existing intermediate URP instead of deploying a new one.
-export const KNOWN_INTERMEDIATE_URP: Record<string, `0x${string}`> = {
+export const KNOWN_INTERMEDIATE_URP: Record<string, Address> = {
   sepolia: "0x6d80F2172CFdEc5730fE683860C33d26fC42e6F1",
-};
+} as const;
+
+// Real mainnet payment tokens used by the rent price oracle in place of the
+// free-mint test mocks (which must never ship to mainnet). Confirm/adjust the
+// accepted set before a mainnet deploy.
+export const MAINNET_USDC =
+  "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48" as const;
+export const MAINNET_DAI =
+  "0x6B175474E89094C44Da98b954EedeAC495271d0F" as const;
+export const MAINNET_WETH =
+  "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2" as const;
+export const MAINNET_ETH_ORACLE =
+  "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419" as const;
+
+export const SEPOLIA_USDC =
+  "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238" as const;
+export const SEPOLIA_WETH =
+  "0xC558DBdd856501FCd9aaF1E62eae57A9F0629a3c" as const;
+export const SEPOLIA_ETH_ORACLE =
+  "0x694AA1769357215DE4FAC081bf1f309aDC325306" as const;
 
 // Constructor args for the faucet mock USDC; capped because anyone can mint.
 export const MOCK_USDC_SYMBOL = "USDC";
@@ -45,22 +68,13 @@ export const RHINESTONE_INTENT_EXECUTOR =
 export const RHINESTONE_GAS_REFUND_PAYMASTER =
   "0x1d7df6Ddc7328Ac827EB4D7f171C60AFB7f9A599" as const;
 
-// Real mainnet payment tokens used by the rent price oracle in place of the
-// free-mint test mocks (which must never ship to mainnet). Confirm/adjust the
-// accepted set before a mainnet deploy.
-export const MAINNET_USDC =
-  "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48" as const;
-export const MAINNET_DAI =
-  "0x6B175474E89094C44Da98b954EedeAC495271d0F" as const;
-export const SEPOLIA_USDC =
-  "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238" as const;
-
 // The NameWrapper-aware v1 public resolvers on each public network. Locked names
 // on any of them are re-pointed at the v2 PublicResolver during migration.
 export const MAINNET_WRAPPER_AWARE_PUBLIC_RESOLVERS = [
   "0x231b0Ee14048e9dCcD1d247744d114a4EB5E8E63", // PublicResolverV3
   "0xF29100983E058B709F3D539b0c765937B804AC15", // PublicResolverV4
 ] as const;
+
 export const SEPOLIA_WRAPPER_AWARE_PUBLIC_RESOLVERS = [
   "0x8FADE66B79cC9f707aB26799354482EB93a5B7dD",
   "0x8948458626811dd0c23EB25Cc74291247077cC51",
