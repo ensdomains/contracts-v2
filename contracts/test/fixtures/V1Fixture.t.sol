@@ -244,6 +244,37 @@ contract V1FixtureTest is V1Fixture {
         nameWrapper.safeTransferFrom(testOwner, friend, uint256(node), 1, "");
     }
 
+    function test_nameWrapper_PARENT_CANNOT_CONTROL_abandonedResolver() external {
+        bytes memory parentName = registerWrappedETH2LD("test", CANNOT_UNWRAP);
+        bytes32 parentNode = NameCoder.namehash(parentName, 0);
+        vm.prank(friend);
+        bytes memory name = this.createWrappedChild(parentName, "sub", PARENT_CANNOT_CONTROL);
+        bytes32 node = NameCoder.namehash(name, 0);
+        vm.prank(friend);
+        nameWrapper.unwrap(parentNode, keccak256(bytes(NameCoder.firstLabel(name))), friend);
+        vm.prank(friend);
+        registryV1.setResolver(node, address(1));
+        vm.prank(friend);
+        registryV1.setOwner(node, address(0));
+        // confirm state
+        assertEq(registryV1.owner(node), address(0), "owner");
+        assertEq(registryV1.resolver(node), address(1), "resolver");
+        // child cannot rewrap
+        vm.expectRevert();
+        vm.prank(friend);
+        nameWrapper.wrap(name, testOwner, address(2));
+        // parent cannot rewrap
+        vm.expectRevert();
+        vm.prank(testOwner);
+        nameWrapper.setSubnodeOwner(
+            parentNode,
+            NameCoder.firstLabel(name),
+            friend,
+            0,
+            type(uint64).max
+        );
+    }
+
     ////////////////////////////////////////////////////////////////////////
     // BaseRegistrar Quirks
     ////////////////////////////////////////////////////////////////////////

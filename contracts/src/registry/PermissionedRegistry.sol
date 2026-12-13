@@ -228,17 +228,19 @@ contract PermissionedRegistry is ERC1155Singleton, EnhancedAccessControl, IPermi
         (uint256 tokenId, Entry storage entry) =
             _checkExpiryAndTokenRoles(anyId, RegistryRolesLib.ROLE_UNREGISTER);
         emit LabelUnregistered(tokenId, msg.sender);
-        address owner = super.ownerOf(tokenId);
+        address owner = latestOwnerOf(tokenId);
         if (owner != address(0)) {
             _burn(owner, tokenId, 1);
             ++entry.eacVersionId;
             ++entry.tokenVersionId;
         }
         entry.expiry = uint64(block.timestamp);
+        delete entry.resolver;
+        delete entry.subregistry;
     }
 
     /// @inheritdoc IStandardRegistry
-    /// @dev If `REGISTERED | RESERVED`, requires `ROLE_RENEW`.
+    /// @dev If `REGISTERED | RESERVED`, requires `ROLE_RENEW` on root.
     ///      If `AVAILABLE`, requires expiry > 0 and `ROLE_RENEW` on root.
     function renew(uint256 anyId, uint64 newExpiry) public override {
         Entry storage entry = _entry(anyId);
@@ -249,7 +251,7 @@ contract PermissionedRegistry is ERC1155Singleton, EnhancedAccessControl, IPermi
                 revert LabelExpired(tokenId); // never registered OR cannot revive
             }
         } else {
-            _checkRoles(_constructResource(anyId, entry), RegistryRolesLib.ROLE_RENEW, msg.sender);
+            _checkRoles(ROOT_RESOURCE, RegistryRolesLib.ROLE_RENEW, msg.sender);
         }
         if (newExpiry < expiry) {
             revert CannotReduceExpiry(expiry, newExpiry);
@@ -348,13 +350,13 @@ contract PermissionedRegistry is ERC1155Singleton, EnhancedAccessControl, IPermi
 
     /// @inheritdoc IPermissionedRegistry
     function getOwner(uint256 anyId) public view returns (address) {
-        return _isExpired(getExpiry(anyId)) ? address(0) : super.ownerOf(getTokenId(anyId));
+        return _isExpired(getExpiry(anyId)) ? address(0) : latestOwnerOf(getTokenId(anyId));
     }
 
     /// @inheritdoc IPermissionedRegistry
     function getStatus(uint256 anyId) public view returns (Status) {
         Entry storage entry = _entry(anyId);
-        return _constructStatus(entry.expiry, super.ownerOf(_constructTokenId(anyId, entry)));
+        return _constructStatus(entry.expiry, latestOwnerOf(_constructTokenId(anyId, entry)));
     }
 
     /// @inheritdoc IPermissionedRegistry
@@ -365,7 +367,7 @@ contract PermissionedRegistry is ERC1155Singleton, EnhancedAccessControl, IPermi
         uint256 tokenId = _constructTokenId(anyId, entry);
         state.tokenId = tokenId;
         state.resource = _constructResource(anyId, entry);
-        address owner = super.ownerOf(tokenId);
+        address owner = latestOwnerOf(tokenId);
         state.latestOwner = owner;
         state.status = _constructStatus(expiry, owner);
     }
@@ -386,7 +388,7 @@ contract PermissionedRegistry is ERC1155Singleton, EnhancedAccessControl, IPermi
         return
             tokenId != _constructTokenId(tokenId, entry) || _isExpired(entry.expiry)
                 ? address(0)
-                : super.ownerOf(tokenId);
+                : latestOwnerOf(tokenId);
     }
 
     /// @inheritdoc IEnhancedAccessControl
@@ -461,7 +463,7 @@ contract PermissionedRegistry is ERC1155Singleton, EnhancedAccessControl, IPermi
         uint256 labelId = LibLabel.id(label);
         Entry storage entry = _entry(labelId);
         tokenId = _constructTokenId(labelId, entry);
-        address prevOwner = super.ownerOf(tokenId);
+        address prevOwner = latestOwnerOf(tokenId);
         if (_isExpired(entry.expiry)) {
             if (checkRoles) {
                 _checkRoles(ROOT_RESOURCE, RegistryRolesLib.ROLE_REGISTRAR, msg.sender);
@@ -499,17 +501,20 @@ contract PermissionedRegistry is ERC1155Singleton, EnhancedAccessControl, IPermi
             emit LabelReserved(tokenId, bytes32(labelId), label, expiry, msg.sender);
         } else {
             emit LabelRegistered(tokenId, bytes32(labelId), label, owner, expiry, msg.sender);
-            _mint(owner, tokenId, 1, "");
-            uint256 resource = _constructResource(tokenId, entry);
-            assert(resource != ROOT_RESOURCE);
-            emit TokenResource(tokenId, resource);
-            _grantRoles(resource, roleBitmap, owner, false);
         }
         if (address(registry) != address(0)) {
             emit SubregistryUpdated(tokenId, registry, msg.sender);
         }
         if (address(resolver) != address(0)) {
             emit ResolverUpdated(tokenId, resolver, msg.sender);
+        }
+        if (owner != address(0)) {
+            uint256 resource = _constructResource(tokenId, entry);
+            assert(resource != ROOT_RESOURCE);
+            emit TokenResource(tokenId, resource);
+            _grantRoles(resource, roleBitmap, owner, false);
+            _mint(owner, tokenId, 1, "");
+            tokenId = _constructTokenId(tokenId, entry); // may have regenerated
         }
     }
 
@@ -553,36 +558,40 @@ contract PermissionedRegistry is ERC1155Singleton, EnhancedAccessControl, IPermi
     function _onRolesGranted(
         uint256 resource,
         address /*account*/,
-        uint256 /*oldRoles*/,
-        uint256 /*newRoles*/,
+        uint256 oldRoles,
+        uint256 newRoles,
         uint256 /*roleBitmap*/
     )
         internal
         override
     {
-        _regenerate(resource);
+        _regenerate(resource, oldRoles, newRoles);
     }
 
     /// @dev Override the base registry _onRolesRevoked function to regenerate the token when the roles are revoked.
     function _onRolesRevoked(
         uint256 resource,
         address /*account*/,
-        uint256 /*oldRoles*/,
-        uint256 /*newRoles*/,
+        uint256 oldRoles,
+        uint256 newRoles,
         uint256 /*roleBitmap*/
     )
         internal
         override
     {
-        _regenerate(resource);
+        _regenerate(resource, oldRoles, newRoles);
     }
 
     /// @dev Bump `tokenVersionId` via burn+mint if token is not expired.
-    function _regenerate(uint256 resource) internal {
-        if (resource != ROOT_RESOURCE) {
+    ///      Skip if regeneration-related roles were unchanged.
+    function _regenerate(uint256 resource, uint256 oldRoles, uint256 newRoles) internal {
+        if (
+            resource != ROOT_RESOURCE &&
+            ((oldRoles ^ newRoles) & RegistryRolesLib.REGENERATION_ROLE_BITMAP != 0)
+        ) {
             Entry storage entry = _entry(resource);
             uint256 tokenId = _constructTokenId(resource, entry);
-            address owner = super.ownerOf(tokenId); // grant/revoke only on registered
+            address owner = latestOwnerOf(tokenId); // grant/revoke only on registered
             _burn(owner, tokenId, 1);
             ++entry.tokenVersionId;
             uint256 newTokenId = _constructTokenId(tokenId, entry);

@@ -8,6 +8,22 @@ export const DEPLOYED_UNIVERSAL_RESOLVER_PROXY =
 
 export const NATIVE_ETH = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE" as const;
 
+// ENS DAO Wallet (wallet.ensdao.eth)
+export const DAO_WALLET = "0xFe89cc7aBB2C4183683ab71653C4cdc9B02D44b7" as const;
+
+// ENS DAO Token Safe, a Safe whose only owner is the DAO timelock and which
+// accepts ERC-1155 tokens.
+export const DAO_TOKEN_SAFE =
+  "0x5B716D6587d241166bC8914858640F8684F3A2F3" as const;
+
+// ENS DAO Endowment Safe (endowment.ensdao.eth)
+export const DAO_ENDOWMENT_SAFE =
+  "0x4F2083f5fBede34C2714aFfb3105539775f7FE64" as const;
+
+/// ENS DAO Security Council Safe
+export const DAO_SECURITY_COUNCIL_SAFE =
+  "0x7101B78638e34444F0a5AdE9e1149fbEeC029931" as const;
+
 // Networks whose top URP already fronts a long-lived intermediate (managed) URP
 // whose admin we control, keyed by network name. On these networks a fresh v2
 // deployment reuses the existing intermediate URP instead of deploying a new one.
@@ -34,18 +50,36 @@ export const SEPOLIA_WETH =
 export const SEPOLIA_ETH_ORACLE =
   "0x694AA1769357215DE4FAC081bf1f309aDC325306" as const;
 
-// Faucet-minted MockUSDC from the active deployment namespace, accepted by the
-// live rent price oracle and whitelisted on the Rhinestone orchestrator.
-// Archived deployment namespaces carry their own MockUSDC instances that the
-// live oracle rejects — never source this address from an archived artifact.
-export const SEPOLIA_MOCK_USDC =
-  "0x16f95D91DBa7dA3Aca778Ec053dF0FF6C6A8aA8e" as const;
+// Constructor args for the faucet mock USDC; capped because anyone can mint.
+export const MOCK_USDC_SYMBOL = "USDC";
+export const MOCK_USDC_DECIMALS = 6;
+export const MOCK_USDC_MAX_SUPPLY = 100_000_000n * 10n ** 6n;
+export const MOCK_USDC_MINT_LIMIT = 10_000n * 10n ** 6n;
+export const MOCK_USDC_DEPLOY_ARGS = [
+  MOCK_USDC_SYMBOL,
+  MOCK_USDC_DECIMALS,
+  MOCK_USDC_MAX_SUPPLY,
+  MOCK_USDC_MINT_LIMIT,
+] as const;
 
 export const RHINESTONE_INTENT_EXECUTOR =
   "0x00000000005aD9ce1f5035FD62CA96CEf16AdAAF" as const;
 
 export const RHINESTONE_GAS_REFUND_PAYMASTER =
   "0x1d7df6Ddc7328Ac827EB4D7f171C60AFB7f9A599" as const;
+
+// The NameWrapper-aware v1 public resolvers on each public network. Locked names
+// on any of them are re-pointed at the v2 PublicResolver during migration.
+export const MAINNET_WRAPPER_AWARE_PUBLIC_RESOLVERS = [
+  "0x231b0Ee14048e9dCcD1d247744d114a4EB5E8E63", // PublicResolverV3
+  "0xF29100983E058B709F3D539b0c765937B804AC15", // PublicResolverV4
+] as const;
+
+export const SEPOLIA_WRAPPER_AWARE_PUBLIC_RESOLVERS = [
+  "0x8FADE66B79cC9f707aB26799354482EB93a5B7dD",
+  "0x8948458626811dd0c23EB25Cc74291247077cC51",
+  "0xE99638b40E4Fff0129D56f03b55b6bbC4BBE49b5",
+] as const;
 
 interface Flags {
   [key: string]: bigint | Flags;
@@ -111,13 +145,14 @@ export const ROLES = {
   ADMIN,
 } as const;
 
-// Root roles that reach a registry's names or replace its code: setting a name's
-// child registry or resolver, unregistering it, letting its owner transfer it, and
-// upgrading the registry, each with its admin role. A registry where nobody holds
-// any of them at the root leaves its names emancipated. This is
-// RegistryRolesLib.UNEMANCIPATED_ROLE_BITMAP plus the upgrade roles, which only an
-// upgradeable registry counts (see: UserRegistry.isEmancipated); nobody is meant to
-// hold them on any registry.
+export function toRequiredGrantRevokeRoles(roleBitmap: bigint) {
+  return (roleBitmap | (roleBitmap >> 128n)) << 128n;
+}
+
+// Root roles that reach a registry's names: setting a name's child registry or
+// resolver, unregistering it, and letting its owner transfer it, each with its admin
+// role. A registry where nobody holds any of them at the root leaves its names
+// emancipated. This is RegistryRolesLib.UNEMANCIPATED_ROLE_BITMAP.
 export const DANGEROUS_ROOT_ROLES =
   ROLES.ADMIN.REGISTRY.CAN_TRANSFER |
   ROLES.REGISTRY.SET_SUBREGISTRY |
@@ -125,13 +160,12 @@ export const DANGEROUS_ROOT_ROLES =
   ROLES.REGISTRY.SET_RESOLVER |
   ROLES.ADMIN.REGISTRY.SET_RESOLVER |
   ROLES.REGISTRY.UNREGISTER |
-  ROLES.ADMIN.REGISTRY.UNREGISTER |
-  ROLES.REGISTRY.UPGRADE |
-  ROLES.ADMIN.REGISTRY.UPGRADE;
+  ROLES.ADMIN.REGISTRY.UNREGISTER;
 
 // Every root role outside the dangerous set, each with its admin role: registering
 // names and reserved names, setting the parent, renewing, setting the metadata URI,
-// and contract naming.
+// contract naming, and upgrading the registry. An emancipated registry only accepts
+// an upgrade to an approved implementation, so the upgrade role reaches no name.
 const SAFE_ROOT_ROLES =
   ROLES.REGISTRY.REGISTRAR |
   ROLES.ADMIN.REGISTRY.REGISTRAR |
@@ -144,7 +178,9 @@ const SAFE_ROOT_ROLES =
   ROLES.REGISTRY.CAN_NAME |
   ROLES.ADMIN.REGISTRY.CAN_NAME |
   ROLES.REGISTRY.SET_URI |
-  ROLES.ADMIN.REGISTRY.SET_URI;
+  ROLES.ADMIN.REGISTRY.SET_URI |
+  ROLES.REGISTRY.UPGRADE |
+  ROLES.ADMIN.REGISTRY.UPGRADE;
 
 // Role bitmaps for static deployment per README Static Deployment Permissions.
 export const DEPLOYMENT_ROLES = {
@@ -162,7 +198,8 @@ export const DEPLOYMENT_ROLES = {
   // on.eth for the name owner: every role and admin role.
   DIRECT_REGISTRATION: FLAGS.ALL,
   // ETHRegistry root at deploy: REGISTRAR✓, REGISTER_RESERVED✓, SET_PARENT✓✓,
-  // RENEW✓. None of these reaches a name, so a holder leaves .eth names emancipated.
+  // RENEW✓, CAN_NAME✓✓, SET_URI✓✓, UPGRADE✓✓. None of these reaches a name, so a
+  // holder leaves .eth names emancipated.
   ETH_REGISTRY_ROOT:
     ROLES.ADMIN.REGISTRY.REGISTRAR |
     ROLES.ADMIN.REGISTRY.REGISTER_RESERVED |
@@ -172,7 +209,9 @@ export const DEPLOYMENT_ROLES = {
     ROLES.REGISTRY.CAN_NAME |
     ROLES.ADMIN.REGISTRY.CAN_NAME |
     ROLES.REGISTRY.SET_URI |
-    ROLES.ADMIN.REGISTRY.SET_URI,
+    ROLES.ADMIN.REGISTRY.SET_URI |
+    ROLES.REGISTRY.UPGRADE |
+    ROLES.ADMIN.REGISTRY.UPGRADE,
   // Restricted roles granted to manager of core registries:
   ROOT_REGISTRY_MANAGER: ROLES.REGISTRY.CAN_NAME | ROLES.REGISTRY.SET_URI,
   ETH_REGISTRY_MANAGER: ROLES.REGISTRY.CAN_NAME | ROLES.REGISTRY.SET_URI,
@@ -182,6 +221,9 @@ export const DEPLOYMENT_ROLES = {
   // UnlockedMigrationController and LockedMigrationController
   // only need to register() pre-migrated reservations on ETHRegistry (see: "ENSv2 Migration Case Study")
   MIGRATION_CONTROLLER_ROOT: ROLES.REGISTRY.REGISTER_RESERVED,
+
+  TEMPORARY_DNS_REGISTRAR_ROOT:
+    ROLES.REGISTRY.REGISTRAR | ROLES.REGISTRY.REGISTER_RESERVED,
 } as const;
 
 // see: IPermissionedRegistry.sol

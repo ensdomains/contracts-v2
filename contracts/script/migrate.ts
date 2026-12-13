@@ -31,6 +31,7 @@ import {
   http,
   keccak256,
   namehash,
+  parseAbi,
   parseAbiItem,
   parseGwei,
   parseEther,
@@ -62,7 +63,14 @@ import { Artifact_UpgradableUniversalResolverProxy } from "generated/artifacts/U
 import { isHCAOnlyDeployment } from "../deploy/hca/_helpers.js";
 import { config as rockethConfig } from "../rocketh/config.js";
 import { loadAndExecuteDeploymentsFromFilesWithConfig } from "../rocketh/environment.js";
-import { generateAddressMarkdown, isProxyArtifact } from "./addressDocs.js";
+import {
+  adhocNamespace,
+  type BlockTimeLookup,
+  isProxyArtifact,
+  rpcBlockTimes,
+  writeNamespaceAddressTable,
+  writeNetworkAddressPages,
+} from "./addressDocs.js";
 import {
   addressLabels,
   type ContractControl,
@@ -84,6 +92,7 @@ import {
   ROLES,
   SEC_PER_DAY,
   STATUS,
+  toRequiredGrantRevokeRoles,
 } from "./deploy-constants.js";
 import {
   main as exportRegistrationsMain,
@@ -96,6 +105,7 @@ import {
 } from "./migrations/fixture.js";
 import { ACTOR_ALIASES, bufferedGas } from "./migrations/fixture/config.js";
 import { isLogSpanRefusal } from "./migrations/logSpanRefusal.js";
+import { PINNED_MOCK_TOKENS } from "./pinnedMockTokens.js";
 import {
   briefError,
   ONE_CALL_PER_BATCH,
@@ -183,6 +193,7 @@ import {
   V1_REGISTRATION_DURATION,
   V2_REGISTRATION_DURATION,
   waitForCommitmentAge,
+  readContractAtBlock,
   waitForSuccessfulReceipt,
   DEFAULT_DEPLOYMENTS_DIR,
   errorMessageChain,
@@ -2137,7 +2148,7 @@ async function sendOwnerGatedWrite(opts: {
   privateKey?: `0x${string}`;
   impersonateOwner?: boolean;
   calldataOnly?: boolean;
-}): Promise<void> {
+}): Promise<bigint | undefined> {
   const data = encodeFunctionData({
     abi: opts.target.abi,
     functionName: opts.functionName,
@@ -2163,7 +2174,8 @@ async function sendOwnerGatedWrite(opts: {
     functionName: opts.functionName,
     args: opts.args,
   });
-  await waitForSuccessfulReceipt(opts.client, hash, opts.receiptLabel);
+  return (await waitForSuccessfulReceipt(opts.client, hash, opts.receiptLabel))
+    .blockNumber;
 }
 
 // Send an admin-gated write where the authorized account is supplied directly
@@ -2181,7 +2193,7 @@ async function sendAdminWrite(opts: {
   privateKey?: `0x${string}`;
   impersonateAccount?: Address;
   calldataOnly?: boolean;
-}): Promise<void> {
+}): Promise<bigint | undefined> {
   const data = encodeFunctionData({
     abi: opts.target.abi,
     functionName: opts.functionName,
@@ -2210,7 +2222,8 @@ async function sendAdminWrite(opts: {
     functionName: opts.functionName,
     args: opts.args,
   });
-  await waitForSuccessfulReceipt(opts.client, hash, opts.receiptLabel);
+  return (await waitForSuccessfulReceipt(opts.client, hash, opts.receiptLabel))
+    .blockNumber;
 }
 
 // v1-side controllers able to mint `.eth` registrations, removed by the freeze.
@@ -2243,6 +2256,7 @@ const V1_HANDOFF_CONTROLLERS: Record<
   BaseRegistrarImplementation: [
     "ETHRenewerV1",
     "Graveyard",
+    "GraveyardRepairer",
     "TestnetV1PremigrationRegistrar",
   ],
   ReverseRegistrar: [
@@ -3136,7 +3150,7 @@ async function setV1RegistrarController(opts: {
   const functionName = opts.enabled
     ? route.addFunctionName
     : route.removeFunctionName;
-  await sendOwnerGatedWrite({
+  const minedIn = await sendOwnerGatedWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -3153,12 +3167,16 @@ async function setV1RegistrarController(opts: {
   });
   if (opts.calldataOnly) return;
 
-  const updated = (await client.readContract({
-    address: baseRegistrar.address,
-    abi: baseRegistrar.abi,
-    functionName: "controllers",
-    args: [opts.controller],
-  })) as boolean;
+  const updated = await readContractAtBlock<boolean>(
+    client,
+    {
+      address: baseRegistrar.address,
+      abi: baseRegistrar.abi,
+      functionName: "controllers",
+      args: [opts.controller],
+    },
+    minedIn,
+  );
   console.log(
     `${opts.label} v1 registrar controller enabled after phase: ${updated}`,
   );
@@ -3246,6 +3264,7 @@ export async function activateV1HandoffControllers(opts: {
 // by routing through the prior renewer's `transferRegistrarOwnership`, signed by
 // the prior renewer's own owner. No-op on a pristine chain (BaseRegistrar still
 // owned by the v1 owner EOA) or once ownership is already with the v1 owner.
+// Returns the prior renewer it reclaimed from, if any.
 async function reclaimV1RegistrarOwnership(opts: {
   network: MigrationNetwork;
   rpcUrl: string;
@@ -3256,7 +3275,7 @@ async function reclaimV1RegistrarOwnership(opts: {
   v1Owner: Address;
   privateKey?: `0x${string}`;
   impersonateOwner?: boolean;
-}) {
+}): Promise<Address | undefined> {
   const chain = migrationChain(opts);
   const client = publicClient(opts.rpcUrl, chain, opts.provider);
   const baseRegistrar = requireV1Deployment(
@@ -3318,22 +3337,27 @@ async function reclaimV1RegistrarOwnership(opts: {
     functionName: "transferRegistrarOwnership",
     args: [opts.v1Owner],
   });
-  await waitForSuccessfulReceipt(
+  const { blockNumber: minedIn } = await waitForSuccessfulReceipt(
     client,
     hash,
     "reclaim v1 BaseRegistrar ownership to v1 owner",
   );
 
-  const updatedOwner = (await client.readContract({
-    address: baseRegistrar.address,
-    abi: baseRegistrar.abi,
-    functionName: "owner",
-  })) as Address;
+  const updatedOwner = await readContractAtBlock<Address>(
+    client,
+    {
+      address: baseRegistrar.address,
+      abi: baseRegistrar.abi,
+      functionName: "owner",
+    },
+    minedIn,
+  );
   if (!sameAddress(updatedOwner, opts.v1Owner)) {
     throw new Error(
       `v1 BaseRegistrar ownership reclaim failed; owner is ${updatedOwner}`,
     );
   }
+  return currentOwner;
 }
 
 export async function authorizeV1Renewer(opts: {
@@ -3411,7 +3435,7 @@ export async function activateV1RenewerAndTransferOwnership(opts: {
     registrarSecurityController,
     owner: currentOwner,
   });
-  await sendOwnerGatedWrite({
+  const minedIn = await sendOwnerGatedWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -3428,11 +3452,15 @@ export async function activateV1RenewerAndTransferOwnership(opts: {
   });
   if (opts.calldataOnly) return;
 
-  const updatedOwner = (await client.readContract({
-    address: baseRegistrar.address,
-    abi: baseRegistrar.abi,
-    functionName: "owner",
-  })) as Address;
+  const updatedOwner = await readContractAtBlock<Address>(
+    client,
+    {
+      address: baseRegistrar.address,
+      abi: baseRegistrar.abi,
+      functionName: "owner",
+    },
+    minedIn,
+  );
   console.log(`v1 BaseRegistrar owner after phase: ${updatedOwner}`);
   if (!sameAddress(updatedOwner, ethRenewerV1)) {
     throw new Error(`unexpected v1 BaseRegistrar owner: ${updatedOwner}`);
@@ -3956,6 +3984,10 @@ const EXPECTED_ROOT_ROLES: Record<
       stages: DEPLOYER_STAGES,
     },
     { deployment: "@owner", roles: DEPLOYMENT_ROLES.ROOT_REGISTRY_MANAGER },
+    {
+      deployment: "TemporaryDNSRegistrar",
+      roles: DEPLOYMENT_ROLES.TEMPORARY_DNS_REGISTRAR_ROOT,
+    },
     // The handover gives the owner every safe root role with its admin role.
     {
       deployment: "@owner",
@@ -4195,6 +4227,22 @@ export async function verifyV2Roles(opts: {
       });
     }
 
+    if (registryName === "RootRegistry") {
+      expectations.push(
+        ...(await syncedTLDExpectations({
+          client,
+          registry,
+          dnsRegistrar: maybeLoadV2Deployment(
+            deploymentsDir,
+            deploymentNetwork,
+            "TemporaryDNSRegistrar",
+          ),
+          fromBlock:
+            opts.fromBlock !== undefined ? BigInt(opts.fromBlock) : undefined,
+        })),
+      );
+    }
+
     for (const holding of map.holdings) {
       if (!sameAddress(holding.contract.address, registry.address)) continue;
       holders.push({
@@ -4244,6 +4292,40 @@ export async function verifyV2Roles(opts: {
     throw new Error(`role audit failed: ${described.length} finding(s)`);
   }
   return findings;
+}
+
+/// The TLD grants the namespace's DNS registrar has made on the root registry.
+/// Anyone may sync a TLD, and each sync registers it to the registrar's token owner
+/// with every role at the TLD's own resource, so those grants are expected for
+/// whichever TLDs have been synced so far.
+async function syncedTLDExpectations(opts: {
+  client: ReturnType<typeof publicClient>;
+  registry: JsonDeployment;
+  dnsRegistrar: JsonDeployment | null;
+  fromBlock?: bigint;
+}): Promise<RoleExpectation[]> {
+  const { client, registry, dnsRegistrar } = opts;
+  if (!dnsRegistrar?.address) return [];
+  const logs = await readEventLogs(client, {
+    address: getAddress(registry.address),
+    event: LABEL_REGISTERED_EVENT,
+    args: { sender: dnsRegistrar.address },
+    fromBlock:
+      opts.fromBlock ?? BigInt(deploymentBlockNumber(dnsRegistrar) ?? 0),
+    toBlock: await client.getBlockNumber(),
+  });
+  if (logs.length === 0) return [];
+  const tokenOwner = (await client.readContract({
+    address: getAddress(dnsRegistrar.address),
+    abi: parseAbi(["function TOKEN_OWNER() view returns (address)"]),
+    functionName: "TOKEN_OWNER",
+  })) as Address;
+  return logs.map((log) => ({
+    contract: "RootRegistry",
+    scope: (log.args as { label: string }).label,
+    account: getAddress(tokenOwner),
+    roles: DEPLOYMENT_ROLES.ROOT_NAME_TOKEN,
+  }));
 }
 
 /// Whoever can upgrade a proxied contract controls it, so every contract the
@@ -6361,7 +6443,7 @@ export async function setEthParent(opts: {
     );
   }
 
-  await sendAdminWrite({
+  const minedIn = await sendAdminWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -6373,11 +6455,15 @@ export async function setEthParent(opts: {
     privateKey: opts.privateKey,
     impersonateAccount: opts.impersonateAccount,
   });
-  const [newParent, newLabel] = (await client.readContract({
-    address: ethRegistry.address,
-    abi: ethRegistry.abi,
-    functionName: "getParent",
-  })) as [Address, string];
+  const [newParent, newLabel] = await readContractAtBlock<[Address, string]>(
+    client,
+    {
+      address: ethRegistry.address,
+      abi: ethRegistry.abi,
+      functionName: "getParent",
+    },
+    minedIn,
+  );
   if (!sameAddress(newParent, root) || newLabel !== "eth") {
     throw new Error(
       `the .eth registry's parent reads ${newParent} (${newLabel}) after the change`,
@@ -6534,7 +6620,7 @@ export async function setV1ReverseDefaultResolver(opts: {
   // setDefaultResolver is owner-gated; the v1 ReverseRegistrar owner is the v1
   // owner, not the deployer, so a key controlling it (or impersonation) is
   // required.
-  await sendOwnerGatedWrite({
+  const minedIn = await sendOwnerGatedWrite({
     client,
     chain,
     rpcUrl,
@@ -6551,11 +6637,15 @@ export async function setV1ReverseDefaultResolver(opts: {
   });
   if (opts.calldataOnly) return;
 
-  const updatedResolver = (await client.readContract({
-    address: reverseRegistrar.address,
-    abi: reverseRegistrar.abi,
-    functionName: "defaultResolver",
-  })) as Address;
+  const updatedResolver = await readContractAtBlock<Address>(
+    client,
+    {
+      address: reverseRegistrar.address,
+      abi: reverseRegistrar.abi,
+      functionName: "defaultResolver",
+    },
+    minedIn,
+  );
   console.log(
     `v1 reverse registrar default resolver after update: ${updatedResolver}`,
   );
@@ -6598,13 +6688,18 @@ async function holdsAllRootRoles(
   registry: ContractRef,
   account: Address,
   roles: bigint,
+  blockNumber?: bigint,
 ): Promise<boolean> {
-  return (await client.readContract({
-    address: registry.address,
-    abi: registry.abi,
-    functionName: "hasRootRoles",
-    args: [roles, account],
-  })) as boolean;
+  return readContractAtBlock<boolean>(
+    client,
+    {
+      address: registry.address,
+      abi: registry.abi,
+      functionName: "hasRootRoles",
+      args: [roles, account],
+    },
+    blockNumber,
+  );
 }
 
 /// Whether the account holds *any* role in the bitmap, which is what still being
@@ -6618,10 +6713,12 @@ async function holdsAnyRootRole(
   registry: ContractRef,
   account: Address,
   roles: bigint,
+  blockNumber?: bigint,
 ): Promise<boolean> {
   for (let role = 1n; role <= roles; role <<= 1n) {
     if ((roles & role) === 0n) continue;
-    if (await holdsAllRootRoles(client, registry, account, role)) return true;
+    if (await holdsAllRootRoles(client, registry, account, role, blockNumber))
+      return true;
   }
   return false;
 }
@@ -6680,7 +6777,8 @@ function resolveRootRolesTarget(
     target.deployment,
   );
   const check = target.grant ? holdsAllRootRoles : holdsAnyRootRole;
-  const holds = () => check(client, registry, account, target.roles);
+  const holds = (blockNumber?: bigint) =>
+    check(client, registry, account, target.roles, blockNumber);
   return { chain, client, registry, account, holds };
 }
 
@@ -6707,7 +6805,7 @@ async function setRootRoles(
   // grant is not mistaken for a complete one, nor a partial revocation for none.
   if (before === target.grant) return;
 
-  await sendAdminWrite({
+  const minedIn = await sendAdminWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -6719,7 +6817,7 @@ async function setRootRoles(
     impersonateAccount: opts.impersonateAccount,
   });
 
-  const after = await holds();
+  const after = await holds(minedIn);
   console.log(`${target.label} after phase: ${after}`);
   if (after !== target.grant) throw rootRolesMismatch(target, account);
 }
@@ -6790,6 +6888,132 @@ async function disableBatchRegistrar(
   opts: RootRolesOptions & RootRolesSigner & { batchRegistrar?: Address },
 ) {
   await setRootRoles(opts, batchRegistrarTarget(opts.batchRegistrar));
+}
+
+/// Strips every root role a superseded deployment's contracts were granted on that
+/// deployment's own registries. A redeploy leaves those registries, and the
+/// registrars and migration controllers able to write to them, live beside the new
+/// ones, so an old migration controller would still accept a v1 name into a registry
+/// nothing resolves through any more.
+///
+/// The signer must hold the admin roles on each registry; whatever it cannot revoke
+/// is reported together at the end, after the rest has been revoked. The namespace
+/// the network deploys to is refused, as is any namespace sharing its registries.
+export async function retirePreviousV2Roles(
+  opts: Omit<RootRolesOptions, "registry" | "deploymentNetwork"> &
+    RootRolesSigner & {
+      namespaces: string[];
+      /// The namespace being deployed to, and where its records are; by default
+      /// the network's own namespace beside the superseded ones.
+      active?: { deploymentsDir: string; namespace: string };
+      /// On a fork, accounts to impersonate in turn: whichever holds the admin
+      /// roles on a registry revokes there.
+      impersonateCandidates?: Address[];
+    },
+) {
+  const deploymentsDir = opts.deploymentsDir ?? DEFAULT_DEPLOYMENTS_DIR;
+  const active = opts.active ?? {
+    deploymentsDir,
+    namespace: NETWORKS[opts.network].environment,
+  };
+  const client = publicClient(opts.rpcUrl, migrationChain(opts));
+  const signers =
+    opts.impersonateCandidates ??
+    [
+      opts.impersonateAccount ??
+        (opts.privateKey && privateKeyToAccount(opts.privateKey).address),
+    ].filter((address): address is Address => address !== undefined);
+  if (signers.length === 0) {
+    throw new Error("pass --private-key or --impersonate-account");
+  }
+  const impersonating = opts.impersonateCandidates !== undefined;
+
+  const unrevoked: string[] = [];
+  for (const namespace of opts.namespaces) {
+    if (
+      namespace === active.namespace &&
+      resolve(deploymentsDir) === resolve(active.deploymentsDir)
+    ) {
+      throw new Error(`${namespace} is the namespace being deployed to`);
+    }
+    for (const registryName of AUDITED_REGISTRIES) {
+      const registry = maybeLoadV2Deployment(
+        deploymentsDir,
+        namespace,
+        registryName,
+      );
+      if (!registry) continue;
+      const current = maybeLoadV2Deployment(
+        active.deploymentsDir,
+        active.namespace,
+        registryName,
+      );
+      if (current && sameAddress(current.address, registry.address)) {
+        throw new Error(
+          `${namespace} ${registryName} ${registry.address} is the one ${active.namespace} uses`,
+        );
+      }
+      const registryRef: ContractRef = {
+        address: getAddress(registry.address),
+        abi: Artifact_PermissionedRegistry.abi,
+      };
+      for (const entry of EXPECTED_ROOT_ROLES[registryName]) {
+        if (entry.deployment.startsWith("@")) continue;
+        const record = maybeLoadV2Deployment(
+          deploymentsDir,
+          namespace,
+          entry.deployment,
+        );
+        if (!record) continue;
+        const account = getAddress(record.address);
+        if (
+          !(await holdsAnyRootRole(client, registryRef, account, entry.roles))
+        )
+          continue;
+        const label = `${namespace} ${registryName} ${entry.deployment} ${account}`;
+        const adminRoles = toRequiredGrantRevokeRoles(entry.roles);
+        let signer: Address | undefined;
+        for (const candidate of signers) {
+          if (
+            await holdsAllRootRoles(client, registryRef, candidate, adminRoles)
+          ) {
+            signer = candidate;
+            break;
+          }
+        }
+        if (!signer) {
+          unrevoked.push(
+            `${label}: ${signers.join(", ")} cannot revoke its roles`,
+          );
+          continue;
+        }
+        await setRootRoles(
+          {
+            ...opts,
+            deploymentsDir,
+            deploymentNetwork: namespace,
+            registry: registryRef.address,
+            impersonateAccount: impersonating
+              ? signer
+              : opts.impersonateAccount,
+          },
+          {
+            deployment: entry.deployment,
+            address: account,
+            roles: entry.roles,
+            rolesName: `${registryName} root roles`,
+            grant: false,
+            label,
+          },
+        ).catch((error: Error) => unrevoked.push(`${label}: ${error.message}`));
+      }
+    }
+  }
+  if (unrevoked.length > 0) {
+    throw new Error(
+      `roles left in place:\n${unrevoked.map((line) => `  ${line}`).join("\n")}`,
+    );
+  }
 }
 
 async function verifyBatchRegistrarDisabled(
@@ -7059,7 +7283,7 @@ async function switchTopUrpToManaged(opts: {
     console.log(`top URP already fronts managed URP: ${managedUrp}`);
     return;
   }
-  await sendAdminWrite({
+  const minedIn = await sendAdminWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -7077,12 +7301,15 @@ async function switchTopUrpToManaged(opts: {
     calldataOnly: opts.calldataOnly,
   });
   if (opts.calldataOnly) return;
-  const top = getContract({
-    address: topUrp,
-    abi: Artifact_UpgradableUniversalResolverProxy.abi,
+  const actualImplementation = await readContractAtBlock<Address>(
     client,
-  });
-  const actualImplementation = (await top.read.implementation()) as Address;
+    {
+      address: topUrp,
+      abi: Artifact_UpgradableUniversalResolverProxy.abi,
+      functionName: "implementation",
+    },
+    minedIn,
+  );
   if (!sameAddress(actualImplementation, managedUrp)) {
     throw new Error(`top URP implementation mismatch: ${actualImplementation}`);
   }
@@ -7130,7 +7357,7 @@ async function upgradeManagedUrp(opts: {
     console.log(`managed URP already at implementation: ${implementation}`);
     return;
   }
-  await sendAdminWrite({
+  const minedIn = await sendAdminWrite({
     client,
     chain,
     rpcUrl: opts.rpcUrl,
@@ -7148,12 +7375,15 @@ async function upgradeManagedUrp(opts: {
     calldataOnly: opts.calldataOnly,
   });
   if (opts.calldataOnly) return;
-  const managed = getContract({
-    address: managedUrp,
-    abi: Artifact_UpgradableUniversalResolverProxy.abi,
+  const actualImplementation = await readContractAtBlock<Address>(
     client,
-  });
-  const actualImplementation = (await managed.read.implementation()) as Address;
+    {
+      address: managedUrp,
+      abi: Artifact_UpgradableUniversalResolverProxy.abi,
+      functionName: "implementation",
+    },
+    minedIn,
+  );
   if (!sameAddress(actualImplementation, implementation)) {
     throw new Error(
       `managed URP implementation mismatch: ${actualImplementation}`,
@@ -7708,6 +7938,67 @@ async function deployV1(opts: DeployV1Options) {
   return env;
 }
 
+/// Writes the address pages of a persisted deploy. A deploy into the network's
+/// canonical namespace inside the canonical tree writes both of the network's
+/// pages: the published one, named after the network, and the table beside its
+/// records. Any other deploy — a `-fork` rehearsal, a `-clean-` run, a custom
+/// `--deployment-network`, or a scratch deployments directory — writes only the
+/// table beside its own records, so it never overwrites the network's published
+/// addresses with throwaway ones.
+async function writeDeploymentAddressPages(args: {
+  opts: DeployV2Options;
+  deploymentsDir: string;
+  deploymentNetwork: string;
+  environment: string;
+  blockTimes: BlockTimeLookup;
+}) {
+  const { opts, deploymentsDir, deploymentNetwork, blockTimes } = args;
+  if (
+    deploymentsDir === resolve(DEFAULT_DEPLOYMENTS_DIR) &&
+    deploymentNetwork === opts.network
+  ) {
+    const paths = await writeNetworkAddressPages({
+      deploymentsDir,
+      network: deploymentNetwork,
+      blockTimes,
+    });
+    console.log(`address pages: ${paths.join(", ")}`);
+    return;
+  }
+  // A clean testnet deploys its own v1 stack into a separate tree, and those
+  // addresses belong in the same table: given only the v2 half, a reader
+  // cannot reach the registry the migrated names actually live in. A run
+  // against an existing v1 has nothing extra to record.
+  const v1Namespace =
+    opts.v1DeploymentNetwork ??
+    (opts.deploymentNetwork ? args.environment : undefined);
+  const v1Root = opts.v1DeploymentsDir
+    ? resolve(opts.v1DeploymentsDir)
+    : join(deploymentsDir, "v1");
+  // Keyed on the run having deployed v1 itself, not on the two namespaces
+  // coinciding: a canonical deploy given an explicit `--deployment-network`
+  // also matches, and its v1 is the network's real one, not this run's.
+  const includesFreshV1 =
+    Boolean(opts.cleanTestnet) && v1Namespace !== undefined;
+  const path = await writeNamespaceAddressTable({
+    deploymentsDir,
+    namespace: deploymentNetwork,
+    blockTimes,
+    extraSections: includesFreshV1
+      ? [
+          {
+            title: "ENSv1 contracts (deployed by this testnet)",
+            deploymentsDir: v1Root,
+            namespace: v1Namespace,
+          },
+        ]
+      : undefined,
+  });
+  console.log(
+    `address pages: ${path} (namespace ${deploymentNetwork} in ${deploymentsDir} is not the canonical ${opts.network} deployment, so its published page is left alone)`,
+  );
+}
+
 export async function deployV2(opts: DeployV2Options) {
   const network = NETWORKS[opts.network];
   const deploymentNetwork = opts.deploymentNetwork ?? network.environment;
@@ -7745,6 +8036,10 @@ export async function deployV2(opts: DeployV2Options) {
 
   if (opts.fresh) {
     archiveExistingDeploymentNamespace(deploymentsDir, deploymentNetwork);
+  }
+  // Pinned mocks only exist on public testnets; mainnet wires real tokens.
+  if (chainId === sepolia.id) {
+    carryPinnedMockTokens(deploymentsDir, deploymentNetwork, chainId);
   }
   // The records' addresses before the run, to tell whether it deployed anything.
   const addressesBefore = new Map(
@@ -7811,68 +8106,23 @@ export async function deployV2(opts: DeployV2Options) {
     "StandaloneHCAImplementation",
   ]);
 
-  // Refresh the generated address table, but only for a deploy into the network's
-  // canonical namespace inside the canonical tree. The doc is named after the
-  // network while its contents come from the namespace, so generating it for any
-  // other namespace — a `-fork` rehearsal, a `-clean-` run, a custom
-  // `--deployment-network` — or from a scratch deployments directory overwrites the
-  // real network's published addresses with throwaway ones.
   if (persist) {
-    if (
-      deploymentsDir === resolve(DEFAULT_DEPLOYMENTS_DIR) &&
-      deploymentNetwork === opts.network
-    ) {
-      const docPath = await generateAddressMarkdown({
+    try {
+      await writeDeploymentAddressPages({
+        opts,
         deploymentsDir,
-        namespace: deploymentNetwork,
-        docName: opts.network,
+        deploymentNetwork,
+        environment: network.environment,
+        blockTimes: rpcBlockTimes(provider),
       });
-      console.log(`address docs: ${docPath}`);
-    } else {
-      console.log(
-        `address docs: skipped (namespace ${deploymentNetwork} in ${deploymentsDir} is not the canonical ${opts.network} deployment)`,
+    } catch (error) {
+      // Every contract is deployed and recorded by now, so a page that cannot be
+      // written, such as when the RPC refuses the reads of block times, must not
+      // stop the steps that follow the deploy.
+      console.warn(
+        `address pages: not written (${error instanceof Error ? error.message : error}); write them with \`bun run docs:addresses --network ${deploymentNetwork}\``,
       );
     }
-  }
-
-  // Every persisted deploy also carries its address table next to its own
-  // artifacts. A throwaway namespace never reaches the canonical docs above, so
-  // without this its addresses would live only in the individual artifact JSON.
-  if (persist) {
-    // A clean testnet deploys its own v1 stack into a separate tree, and those
-    // addresses belong in the same table: given only the v2 half, a reader
-    // cannot reach the registry the migrated names actually live in. A run
-    // against an existing v1 has nothing extra to record.
-    const v1Namespace =
-      opts.v1DeploymentNetwork ??
-      (opts.deploymentNetwork ? network.environment : undefined);
-    const v1Root = opts.v1DeploymentsDir
-      ? resolve(opts.v1DeploymentsDir)
-      : join(deploymentsDir, "v1");
-    // Keyed on the run having deployed v1 itself, not on the two namespaces
-    // coinciding: a canonical deploy given an explicit `--deployment-network`
-    // also matches, and its v1 is the network's real one, not this run's.
-    const includesFreshV1 =
-      Boolean(opts.cleanTestnet) && v1Namespace !== undefined;
-
-    const namespacePath = await generateAddressMarkdown({
-      deploymentsDir,
-      namespace: deploymentNetwork,
-      docName: deploymentNetwork,
-      outDir: join(deploymentsDir, deploymentNetwork),
-      fileName: "addresses",
-      generatedBy: "the deploy that wrote this namespace",
-      extraSections: includesFreshV1
-        ? [
-            {
-              title: "ENSv1 contracts (deployed by this testnet)",
-              deploymentsDir: v1Root,
-              namespace: v1Namespace,
-            },
-          ]
-        : undefined,
-    });
-    console.log(`deployment address table: ${namespacePath}`);
   }
 
   return env;
@@ -8222,6 +8472,11 @@ export async function runForkFull(opts: RunForkFullOptions) {
           String(port),
           "--chain-id",
           String(chainId),
+          // The forked chains verify P-256 DNSSEC signatures through a precompile
+          // that Anvil leaves out unless told to run this hardfork. Without it,
+          // gasless DNS names resolve to nothing on the fork.
+          "--hardfork",
+          "osaka",
           // A rehearsal reads far more state than a provider plan is sized for, in
           // bursts. Anvil's default retry budget turns the first sustained rate
           // limit into a failed read and kills the run, so it waits instead.
@@ -8443,8 +8698,11 @@ export async function runForkFull(opts: RunForkFullOptions) {
     // is phase 1's repointing of the v1 `.eth` resolver at ENSV2Resolver — not
     // the phase 3 freeze. (No-op on a pristine chain. Live re-migrations use the
     // standalone `phase reclaim-v1-registrar-ownership` command beforehand.)
+    //
+    // The superseded deployment's registrars and migration controllers then lose
+    // their roles on its registries, as a live re-migration does next.
     if (useRpcStateControls) {
-      await reclaimV1RegistrarOwnership({
+      const priorRenewer = await reclaimV1RegistrarOwnership({
         network: opts.network,
         rpcUrl,
         chainId: String(chainId),
@@ -8453,6 +8711,29 @@ export async function runForkFull(opts: RunForkFullOptions) {
         v1Owner,
         impersonateOwner: true,
       });
+      const superseded = network.environment;
+      const supersededRenewer = maybeLoadV2Deployment(
+        DEFAULT_DEPLOYMENTS_DIR,
+        superseded,
+        "ETHRenewerV1",
+      );
+      if (
+        priorRenewer &&
+        supersededRenewer &&
+        sameAddress(supersededRenewer.address, priorRenewer)
+      ) {
+        await retirePreviousV2Roles({
+          network: opts.network,
+          rpcUrl,
+          chainId: String(chainId),
+          namespaces: [superseded],
+          active: { deploymentsDir, namespace: deploymentNetwork },
+          impersonateCandidates: [
+            deploymentOwner(DEFAULT_DEPLOYMENTS_DIR, superseded),
+            namespaceDeployer(DEFAULT_DEPLOYMENTS_DIR, superseded),
+          ].filter((address): address is Address => address !== undefined),
+        });
+      }
     }
 
     let v2Deployments: V2MigrationDeployments;
@@ -9987,11 +10268,17 @@ function readDeploymentDeployedAt(path: string): string | undefined {
 // Moves an existing deployment namespace aside so a fresh deployment can take
 // its place. The archive is suffixed with the archived deployment's date and an
 // auto-incrementing revision, e.g. `sepolia-20260525-r1`.
-function archiveExistingDeploymentNamespace(root: string, environment: string) {
+// A namespace that holds nothing but carried-over pinned mocks is not a
+// deployment, so it stays in place for the new run to reuse.
+export function archiveExistingDeploymentNamespace(
+  root: string,
+  environment: string,
+) {
   const path = join(root, environment);
   if (!existsSync(path)) return;
+  const pinned = new Set(PINNED_MOCK_TOKENS.map(({ name }) => `${name}.json`));
   const hasArtifacts = readdirSync(path).some(
-    (file) => file.endsWith(".json") || file === ".chain",
+    (file) => file.endsWith(".json") && !pinned.has(file),
   );
   if (!hasArtifacts) return;
   const deployedAt = readDeploymentDeployedAt(path) ?? new Date().toISOString();
@@ -10004,6 +10291,101 @@ function archiveExistingDeploymentNamespace(root: string, environment: string) {
   }
   renameSync(path, join(root, archive));
   console.log(`archived existing ${environment} deployment to ${archive}`);
+  // Ad-hoc records describe the namespace being archived, so they move with it.
+  const adhoc = adhocNamespace(environment);
+  if (existsSync(join(root, adhoc))) {
+    const archivedAdhoc = adhocNamespace(archive);
+    renameSync(join(root, adhoc), join(root, archivedAdhoc));
+    console.log(`archived existing ${adhoc} records to ${archivedAdhoc}`);
+  }
+}
+
+/// The dated archives of a namespace on the given chain, newest first.
+function datedArchives(
+  root: string,
+  environment: string,
+  chainId: number,
+): string[] {
+  if (!existsSync(root)) return [];
+  const pattern = new RegExp(
+    `^${environment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-(\\d{8})-r(\\d+)$`,
+  );
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .flatMap((entry) => {
+      const match = pattern.exec(entry.name);
+      if (!match) return [];
+      const recorded = readDeploymentChainId(join(root, entry.name));
+      if (recorded !== undefined && recorded !== chainId) return [];
+      return [
+        { name: entry.name, stamp: match[1], revision: Number(match[2]) },
+      ];
+    })
+    .sort((a, b) =>
+      a.stamp === b.stamp
+        ? b.revision - a.revision
+        : b.stamp.localeCompare(a.stamp),
+    )
+    .map(({ name }) => name);
+}
+
+/// Copies each pinned mock that the namespace lacks from its newest dated archive
+/// that holds one. The deploy step decides whether the copied record is kept.
+/// Returns the names copied.
+export function carryPinnedMockTokens(
+  root: string,
+  environment: string,
+  chainId: number,
+): string[] {
+  const target = join(root, environment);
+  const archives = datedArchives(root, environment, chainId);
+  const carried: string[] = [];
+  for (const { name } of PINNED_MOCK_TOKENS) {
+    if (existsSync(join(target, `${name}.json`))) continue;
+    const archive = archives.find((candidate) =>
+      existsSync(join(root, candidate, `${name}.json`)),
+    );
+    if (!archive) continue;
+    const contents = readFileSync(join(root, archive, `${name}.json`), "utf-8");
+    let previous: { address?: string; buildInfoId?: string };
+    try {
+      previous = JSON.parse(contents) as typeof previous;
+    } catch {
+      continue;
+    }
+    if (!previous.address) continue;
+    mkdirSync(target, { recursive: true });
+    // rocketh won't load a populated namespace without `.chain`.
+    const chainFile = join(target, ".chain");
+    if (!existsSync(chainFile)) {
+      const archivedChainFile = join(root, archive, ".chain");
+      writeFileSync(
+        chainFile,
+        existsSync(archivedChainFile)
+          ? readFileSync(archivedChainFile)
+          : JSON.stringify({ chainId: String(chainId) }),
+      );
+    }
+    writeFileSync(join(target, `${name}.json`), contents);
+    if (previous.buildInfoId) {
+      const buildInfo = join(
+        root,
+        archive,
+        "build-info",
+        `${previous.buildInfoId}.json`,
+      );
+      if (existsSync(buildInfo)) {
+        mkdirSync(join(target, "build-info"), { recursive: true });
+        writeFileSync(
+          join(target, "build-info", `${previous.buildInfoId}.json`),
+          readFileSync(buildInfo),
+        );
+      }
+    }
+    carried.push(name);
+    console.log(`carried ${name} at ${previous.address} over from ${archive}`);
+  }
+  return carried;
 }
 
 // Minimal CLI option shapes. Commander hands us plain strings; the address and
@@ -10079,6 +10461,39 @@ type PremigrationVerifyCliOptions = NetworkCliOptions &
     bonusPeriodDays?: string;
   };
 
+/// Phase 1 sends the owner's and the v1 owner's writes as it reaches them. On a real
+/// chain, when either is an account other than the deployer, a missing key or a v1
+/// registrar the v1 owner does not yet control stops the run part-way, so those
+/// writes must be deferred and replayed afterwards with each account's own key.
+/// Rehearsals on a simulated node are left alone. The owner and v1 owner default as
+/// phase 1 defaults them.
+export async function requireDeferredSeparateSigners(opts: {
+  network: MigrationNetwork;
+  rpcUrl: string;
+  chainId?: string;
+  provider?: RpcProvider;
+  deployer?: Address;
+  owner?: Address;
+  v1Owner?: Address;
+  deferV1OwnerTransactions?: boolean;
+}) {
+  const { deployer } = opts;
+  if (opts.deferV1OwnerTransactions || !deployer) return;
+  const accounts = {
+    owner: opts.owner ?? (opts.network === "mainnet" ? MAINNET_DAO : deployer),
+    "v1 owner": opts.v1Owner ?? NETWORKS[opts.network].defaultV1Owner,
+  };
+  const separate = Object.entries(accounts)
+    .filter(([, address]) => address && !sameAddress(address, deployer))
+    .map(([name, address]) => `${name} ${address}`);
+  if (separate.length === 0) return;
+  const client = publicClient(opts.rpcUrl, migrationChain(opts), opts.provider);
+  if (await describeSimulatedEndpoint(client, opts.rpcUrl)) return;
+  throw new Error(
+    `the ${separate.join(" and ")} differ from the deployer ${deployer}: pass --defer-v1-owner-transactions and replay the recorded writes with execute-owner-txs`,
+  );
+}
+
 // The deploy accounts and the local keys that control them, from the CLI options
 // and the environment.
 function deployV2Signers(opts: DeployV2CliOptions) {
@@ -10103,6 +10518,19 @@ function deployV2Signers(opts: DeployV2CliOptions) {
   const deployerAccount = opts.deployer ?? deployerAddress;
   return {
     deployerAccount,
+    // Checked before phase 1 sends anything.
+    requireDeferral: (networkOpts: {
+      network: MigrationNetwork;
+      rpcUrl: string;
+    }) =>
+      requireDeferredSeparateSigners({
+        ...networkOpts,
+        chainId: opts.chainId,
+        deployer: deployerAccount,
+        owner: ownerAddress,
+        v1Owner: v1OwnerAddress,
+        deferV1OwnerTransactions: opts.deferV1OwnerTransactions,
+      }),
     options: {
       deployer: opts.deployer,
       deployerPrivateKey: signerKeyForAccount(deployerAccount, [deployerKey]),
@@ -10786,9 +11214,12 @@ export async function main(argv = process.argv): Promise<void> {
         ),
       ),
     ).action(async (opts: DeployV2CliOptions) => {
+      const networkOpts = withNetworkRpc(opts);
+      const signers = deployV2Signers(opts);
+      await signers.requireDeferral(networkOpts);
       await deployV2({
-        ...withNetworkRpc(opts),
-        ...deployV2Signers(opts).options,
+        ...networkOpts,
+        ...signers.options,
         fresh: !opts.resume,
         saveDeployments: true,
         tags: opts.tags ? opts.tags.split(",").filter(Boolean) : undefined,
@@ -10834,12 +11265,14 @@ export async function main(argv = process.argv): Promise<void> {
       ),
     ).action(async (opts: DeployV2CliOptions) => {
       const networkOpts = withNetworkRpc(opts);
-      const { options, deployerAccount } = deployV2Signers(opts);
+      const { options, deployerAccount, requireDeferral } =
+        deployV2Signers(opts);
       if (!deployerAccount) {
         throw new Error(
           "redeploy-root needs the deployer: set DEPLOYER_KEY or pass --deployer",
         );
       }
+      await requireDeferral(networkOpts);
       await redeployRootRegistry({
         ...networkOpts,
         ...options,
@@ -10898,12 +11331,14 @@ export async function main(argv = process.argv): Promise<void> {
     ).action(
       async (opts: DeployV2CliOptions & { replace: string; keep: string }) => {
         const networkOpts = withNetworkRpc(opts);
-        const { options, deployerAccount } = deployV2Signers(opts);
+        const { options, deployerAccount, requireDeferral } =
+          deployV2Signers(opts);
         if (!deployerAccount) {
           throw new Error(
             "redeploy-contracts needs the deployer: set DEPLOYER_KEY or pass --deployer",
           );
         }
+        await requireDeferral(networkOpts);
         const names = (list: string) =>
           list
             .split(",")
@@ -11719,8 +12154,43 @@ export async function main(argv = process.argv): Promise<void> {
         await reclaimV1RegistrarOwnership({
           ...networkOpts,
           v1Owner: opts.v1Owner ?? NETWORKS[networkOpts.network].defaultV1Owner,
-          privateKey: signerPrivateKey(opts, "OWNER_KEY", "DEPLOYER_KEY"),
+          // An impersonated owner never falls back to an environment key, which
+          // would sign as whichever account that key controls.
+          privateKey: opts.impersonateOwner
+            ? undefined
+            : signerPrivateKey(opts, "OWNER_KEY", "DEPLOYER_KEY"),
         });
+      },
+    ),
+  );
+  phase.addCommand(
+    addNetworkOptions(
+      new Command("retire-previous-v2-roles")
+        .description(
+          "Revoke the root roles a superseded deployment's contracts hold on its own registries (run after reclaim-v1-registrar-ownership)",
+        )
+        .requiredOption(
+          "--namespaces <names>",
+          "Comma-separated superseded deployment namespaces",
+          (value: string) => value.split(",").map((name) => name.trim()),
+        )
+        .option("--deployments-dir <path>", "Deployment records directory")
+        .option("--private-key <key>", "Registry role admin private key")
+        .option(
+          "--impersonate-account <address>",
+          "Impersonate the registry role admin on a fork",
+        ),
+    ).action(
+      async (
+        opts: NetworkCliOptions &
+          AdminSignerCliOptions & {
+            namespaces: string[];
+            deploymentsDir?: string;
+          },
+      ) => {
+        // Never signs with an environment key: each superseded namespace has its
+        // own admin, and a wrong key would only fail after the others ran.
+        await retirePreviousV2Roles(withNetworkRpc(opts));
       },
     ),
   );

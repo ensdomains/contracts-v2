@@ -88,9 +88,12 @@ Phase numbering matches the console output of the `fork full` orchestrator in
   limit or a busy node again after a growing wait, so a throttled RPC slows it down rather than
   stopping it.
 - **Prerequisites:** `bun run compile`; a freshly funded deployer (phase 1 sends many transactions).
-- **Env / args:** `DEPLOYER_KEY` (also the `owner`/`urManager` fallback and the BatchRegistrar owner);
-  `SEPOLIA_V1_OWNER_KEY` / `V1_OWNER_KEY` for the deferred v1-owner replay. `phase deploy-v2` cannot
-  sign v1-owner transactions itself, hence the defer-then-replay flow above.
+- **Env / args:** `DEPLOYER_KEY` (also the `owner` fallback and the BatchRegistrar owner);
+  `SEPOLIA_V1_OWNER_KEY` / `V1_OWNER_KEY` for the v1-owner writes. On a real chain, `phase deploy-v2`
+  (and `redeploy-root` / `redeploy-contracts`) refuses to start without
+  `--defer-v1-owner-transactions` when the owner or the v1 owner is not the deployer: it would
+  otherwise send their writes part-way through the run, and stop there if a key is missing or the v1
+  registrar is not yet the v1 owner's. Rehearsals on a fork or a local node are not checked.
 - **Expected outcome:** all v2 contracts deployed with the `ETHRegistrar` and migration controller
   grants **deferred** to [phase 6](#phase-6-enable-the-v2-controller) (`BatchRegistrar` holds
   `REGISTRAR | RENEW` for seeding, and no v1 name can migrate yet); the URP proxy chain points at the v1 `UniversalResolver`
@@ -299,7 +302,7 @@ If you seeded a fixture corpus, run this a second time against its own CSV and w
 
   | Surface | Candidates considered | Revoked via |
   | --- | --- | --- |
-  | `BaseRegistrar` | the four v1 registration controllers, the handoff contracts (`ETHRenewerV1`, `Graveyard`, `TestnetV1PremigrationRegistrar`) of **every** namespace on this chain, and any address in the registrar's `ControllerAdded` history that no local artifact accounts for | `RegistrarSecurityController.removeRegistrarController` while it still owns the registrar, else `removeController` |
+  | `BaseRegistrar` | the four v1 registration controllers, the handoff contracts (`ETHRenewerV1`, `Graveyard`, `GraveyardRepairer`, `TestnetV1PremigrationRegistrar`) of **every** namespace on this chain, and any address in the registrar's `ControllerAdded` history that no local artifact accounts for | `RegistrarSecurityController.removeRegistrarController` while it still owns the registrar, else `removeController` |
   | `ReverseRegistrar` | this tooling's handoff contracts granted there (`TestnetV1PremigrationRegistrar`, `ReverseRegistrarAdapter`) of **every** namespace on this chain, plus any address in the registrar's `ControllerChanged` history that reports forwarding to it | `setController(addr, false)` |
   | `DefaultReverseRegistrar` | this tooling's handoff contracts granted there (`TestnetV1PremigrationRegistrar`, `DefaultReverseRegistrarAdapter`) of **every** namespace on this chain, plus any address in the registrar's `ControllerChanged` history that reports forwarding to it | `setController(addr, false)` |
 
@@ -345,6 +348,20 @@ If you seeded a fixture corpus, run this a second time against its own CSV and w
   for a wrapped name — the `NameWrapper`'s own copy of the expiry, all in one transaction, leaving the
   v2 entry `RESERVED`. This does **not** reopen the phase 3 registration freeze. `verify-v1-renewer`
   confirms both halves of the state a renewal needs.
+- **`GraveyardRepairer` (mainnet only).** The `Graveyard` deployed on mainnet never writes a .eth
+  node it already owns, since a migration hands it over with the resolver cleared, so a registry owner
+  who hands it a node with a resolver set keeps that resolver live. It cannot be upgraded. Once such a
+  registration lapses, `GraveyardRepairer.repair` registers the name to itself, clears the resolver and
+  hands the node and the token to the `Graveyard`. Deploy it into the active namespace, so phase 3
+  keeps its grant:
+  ```bash
+  bun run deploy-and-verify:contract GraveyardRepairer --network mainnet \
+    --deployment-network mainnet --args '["<Graveyard address>"]'
+  ```
+  It needs the `BaseRegistrar` controller role. With the registrar owned by `ETHRenewerV1`, the DAO
+  grants it in one execution: `ETHRenewerV1.transferRegistrarOwnership` to the DAO,
+  `addController`, and the ownership transfer back, so renewals keep working.
+  `test/fork/GraveyardRepairer.fork.t.sol` runs both against mainnet.
 
 > **The controller grant alone does not make a name renewable.** `ETHRenewerV1.renew` calls
 > `syncWrapper`, which calls `addController` on the v1 `BaseRegistrar` so `NameWrapper` can update a
@@ -734,22 +751,51 @@ needs the same move.
 already migrated. The earlier v2 set is archived (see [Deployment artifacts](#deployment-artifacts))
 and left orphaned on-chain; every later phase re-seeds and re-wires v1 to the **new** addresses.
 
-The phase order is unchanged, and **no phase may be skipped**. One extra step comes first:
+The phase order is unchanged, and **no phase may be skipped**. Phase 1 runs with its owner and
+v1-owner writes deferred, and two extra steps come before they are replayed:
 
 ```bash
-bun run migration -- phase reclaim-v1-registrar-ownership --network sepolia
+bun run migration -- phase deploy-v2 --network sepolia --owner <owner> \
+  --defer-v1-owner-transactions \
+  --deferred-v1-owner-transactions-file .dev/sepolia-live/phase1-owner.jsonl
+bun run migration -- phase reclaim-v1-registrar-ownership --network sepolia \
+  --private-key <prior deployment's deployer key>
+bun run migration -- phase retire-previous-v2-roles --network sepolia \
+  --namespaces sepolia-<date>-r<n>,<older namespaces> --private-key <their registries' admin key>
+bun run migration -- phase execute-owner-txs --network sepolia --role v1Owner \
+  --file .dev/sepolia-live/phase1-owner.jsonl
+bun run migration -- phase execute-owner-txs --network sepolia --role owner \
+  --file .dev/sepolia-live/phase1-owner.jsonl --private-key <owner key>
 ```
 
-The v1 `BaseRegistrar` is still owned by the prior deployment's `ETHRenewerV1`, and one deferred
-phase-1 transaction is an owner-gated `setResolver` the v1 owner must sign — so ownership has to come
-back before the phase-1 replay. [`fork full`](#fork-full) detects an already-migrated chain and
-adjusts automatically.
+- **Reclaim.** The v1 `BaseRegistrar` is still owned by the prior deployment's `ETHRenewerV1`, and
+  one deferred phase-1 transaction is an owner-gated `setResolver` the v1 owner must sign, so
+  ownership has to come back before the v1-owner replay. Only the prior renewer's owner can sign it,
+  which is the prior deployment's deployer: keep each run's deployer key for the next one.
+- **Retire.** Each superseded deployment keeps its own registries, and its registrar, renewer and
+  migration controllers keep their roles on them. An old migration controller still accepts a v1
+  name, and moves it into a registry nothing resolves through any more. `retire-previous-v2-roles`
+  revokes every root role those contracts hold on their own registries, and checks that none is
+  left. List every superseded namespace that still holds roles. A namespace whose registries were
+  administered by another account needs a separate run with that account's key. The command refuses
+  the namespace being deployed to, and any namespace that shares its registries. It never reads a
+  key from the environment.
+- **Order.** The retire step comes after the reclaim. Before the reclaim, the old renewer is the only
+  way v1 names renew, and it renews through its own registry.
+- **Renewals.** v1 renewals stop at the reclaim and resume at phase 4. On a repeat deploy that is
+  hours, not seconds: phases 1 to 3 and the first pre-migration run in between (4 h 37 min on
+  2026-10-01).
+- **What retire cannot reach.** A locked name's subnames can still be migrated into the old
+  deployment's `WrapperRegistry` contracts, which hold no root roles to revoke.
+
+[`fork full`](#fork-full) detects an already-migrated chain, reclaims the registrar and retires the
+superseded deployment recorded in `deployments/<network>/` automatically.
 
 | Phase | What changes on a repeat deploy |
 | --- | --- |
-| 1 | Archives the existing `deployments/<network>/` namespace and deploys a brand-new v2 set with new addresses. `--resume` is for continuing an *interrupted* deploy into the same namespace, **not** for a fresh redeploy. Needs the `reclaim-v1-registrar-ownership` step above first. |
+| 1 | Archives the existing `deployments/<network>/` namespace and deploys a brand-new v2 set with new addresses; on Sepolia the mock USDC carries over unless its build has changed, in which case phase 1 deploys a new one (see [Deployment artifacts](#deployment-artifacts)). Ad-hoc records in `deployments/<network>-adhoc/` move to `<archive>-adhoc/` with the archive. Locked names whose resolver is one of the NameWrapper-aware v1 public resolvers listed in `script/deploy-constants.ts` are re-pointed at the v2 `PublicResolver` when they migrate. On Sepolia that list holds three resolvers. `--resume` is for continuing an *interrupted* deploy into the same namespace, **not** for a fresh redeploy. Needs the deferral, reclaim and retire steps above. |
 | 2 | The new v2 registry is empty, so this seeds from scratch exactly like a first run — reservations from the prior deployment lived on the now-archived registry. Names the prior deployment's `Graveyard` reclaimed or received are left unreserved: the Graveyard set includes the archived namespace's. Use a fresh `--work-dir` so no stale `preMigration-checkpoint.json` is picked up. |
-| 3 | **Must be run — not a no-op.** The v1 registration controllers stay frozen from the prior deployment, but *its* handoff contracts are still authorized. `TestnetV1PremigrationRegistrar` among them is a permissionless free registrar: leaving it enabled silently reopens `.eth` registration on v1, and the names it mints reserve into the **archived** v2 registry (they are also invisible to the TheGraph-based CSV export, so a later pre-migration will not pick them up). Follow with `verify-v1-registrars-disabled`. |
+| 3 | **Must be run — not a no-op.** The v1 registration controllers stay frozen from the prior deployment, but *its* handoff contracts are still authorized. `TestnetV1PremigrationRegistrar` among them is a permissionless free registrar: leaving it enabled silently reopens `.eth` registration on v1, and the names it mints reserve into the **archived** v2 registry (they are also invisible to the Dune CSV export, so a later pre-migration will not pick them up). Follow with `verify-v1-registrars-disabled`. |
 | 4 | Re-points v1 at the new set: authorizes the **newly-deployed** `ETHRenewerV1` and `Graveyard` (new addresses), then transfers v1 `BaseRegistrar` ownership to the new `ETHRenewerV1` (the ownership reclaimed above). The prior deployment's `Graveyard`/`ETHRenewerV1`/`TestnetV1PremigrationRegistrar` are removed by phase 3 in the same run, so run the phases in order rather than skipping ahead. |
 | 5 | Same as phase 2 — re-seeds the new registry against a fresh post-freeze CSV and a fresh `--work-dir`. |
 | 6 | `enable-v2-registrar` grants the new `ETHRegistrar` its roles on the new registry, and `enable-migration` grants the new migration controllers theirs. |
@@ -763,12 +809,14 @@ exercises this exact sequence.
 
 ### Signer keys
 
-Three keys cover every signature on the sepolia reuse path. The top URP owner key is **not** needed —
-the top URP already fronts the intermediate URP, so the cutover never touches it.
+The top URP owner key is **not** needed — the top URP already fronts the intermediate URP, so the
+cutover never touches it.
 
 | Key | Role |
 | --- | --- |
-| `DEPLOYER_KEY` | Deployer EOA; on sepolia also resolves as `owner` (registry root-role admin) and is the `BatchRegistrar` owner. Must be freshly funded — phase 1 sends many transactions. |
+| `DEPLOYER_KEY` | Deployer EOA and `BatchRegistrar` owner; also the `owner` (registry root-role admin) unless `--owner` names another account. Must be freshly funded — phase 1 sends many transactions. |
+| Owner key | Only with `--owner`: signs the deferred owner writes (`execute-owner-txs --role owner`), phase 6 and phase 8. |
+| Prior deployer key | Repeat deploys only: signs the reclaim, and the retire step for the namespaces it administered. Older namespaces may need the key of the account that administered them. |
 | `SEPOLIA_V1_OWNER_KEY` | v1 owner (`0x0f32b753afc8abad9ca6fe589f707755f4df2353`); signs the deferred phase-1 v1-owner txs, phase 3, and every phase-4 step. Phase 6 needs no v1-owner signature. |
 | `UR_MANAGER_KEY` | Intermediate `ManagedUniversalResolverProxy` admin (`0x6d80F2172CFdEc5730fE683860C33d26fC42e6F1`, admin `0xffFffFFfFF52D316B7Bd028358089bc8066b8f80`); signs the phase-7 cutover. |
 
@@ -779,7 +827,7 @@ cd contracts
 bun run compile                                      # forge + hardhat → generated/artifacts
 
 export SEPOLIA_RPC_URL=<reliable paid sepolia RPC>   # phase 1 sends many txs
-export DEPLOYER_KEY=0x<fresh funded EOA>             # also owner / urManager / BatchRegistrar owner
+export DEPLOYER_KEY=0x<fresh funded EOA>             # also owner (without --owner) / BatchRegistrar owner
 export SEPOLIA_V1_OWNER_KEY=0x<key for 0x0f32…2353>
 # HCA address variables are optional; Sepolia production defaults live in script/deploy-constants.ts.
 
@@ -790,6 +838,18 @@ Also export a **current** Sepolia registration CSV for the pre-migration phases 
 [premigration.md](./premigration.md)); the repo's `csv-data/ens-registrations-sepolia.csv` is a small
 sample, not a real export.
 
+> **Before phase 1.** The `ens-contracts` submodule must pin a DNSSEC oracle that knows the current
+> root key, or DNS names fail to resolve. Use an archive RPC: phase 3 and its check read controller
+> history from block 0, and `verify-roles` and the reconcile read back to phase 1. Unset stray `HCA_*`
+> variables unless they are meant to override the Sepolia defaults. The Base Sepolia funding
+> validator is not part of phase 1 and is redeployed by hand when the HCA signing domain changes.
+>
+> **Keys.** The CLI fills every variable that is unset or empty from `contracts/.env`, so unsetting
+> one in the shell changes nothing: pass `--private-key` on every signing step instead. Without it,
+> `execute-owner-txs --role owner` takes the first environment key that matches, phase 2 prefers a
+> leftover `PREMIGRATION_PRIVATE_KEY` or `BATCH_REGISTRAR_OWNER_KEY` over `DEPLOYER_KEY`, and phase 7
+> falls back to `DEPLOYER_KEY` when `UR_MANAGER_KEY` is unset.
+>
 > **Deployer and `.env` hygiene.** `DEPLOYER_KEY` should be a freshly funded EOA. If it happens to be
 > the same address as the v1 owner, `phase deploy-v2` wires that address with the v1-owner key so it
 > keeps a local signer. Keep `.env` values free of inline `#` comments — quote a value if it must
@@ -800,15 +860,20 @@ sample, not a real export.
 Run [phases 1–7](#phases) in order, each with its own `--work-dir`. Four things are particular to
 this path:
 
-- **Phase 1** cannot sign as the v1 owner, so record those transactions with
-  `--defer-v1-owner-transactions --deferred-v1-owner-transactions-file .dev/sepolia-live/phase1-v1owner.jsonl`
-  and replay them with `phase execute-owner-txs --role v1Owner`.
+- **Phase 1** defers the v1 owner's writes, and the owner's when `--owner` is given, with
+  `--defer-v1-owner-transactions --deferred-v1-owner-transactions-file .dev/sepolia-live/phase1-v1owner.jsonl`,
+  and replays them with `phase execute-owner-txs --role v1Owner` (and `--role owner --private-key <owner key>`).
 - **Between phases 1 and 3**, optionally
   [seed the ENSv1 test fixture corpus](#ensv1-test-fixture-corpus) and pass its label CSV to phases 2
   and 5 alongside the real export.
-- **Phases 3 and 4** run back-to-back, because the v1 owner is an EOA here — so the renewal gap is
-  seconds rather than however long a multisig takes.
+- **Phases 3 and 4** run back-to-back, because the v1 owner is an EOA here — so on a first migration
+  the renewal gap is seconds rather than however long a multisig takes. On a repeat deploy renewals
+  already stopped at the reclaim.
 - **Phase 7** skips `switch-urp-to-managed`: sepolia is a reuse network.
+- **DNS top-level names** can be synced through `TemporaryDNSRegistrar` by anyone. Each sync gives
+  the registrar's token owner every role on that name, and `verify-roles` expects those grants. To
+  re-point a name that is already registered, the token owner may approve the registrar on the root
+  registry (`setApprovalForAll`), as mainnet does; new names need no approval.
 
 This runbook assumes a first migration. On a repeat deploy the order is unchanged but extra steps
 apply — see
@@ -852,9 +917,13 @@ chain is read from the artifacts, not from a network config:
 bun run verify -- --network sepolia-clean-<timestamp>
 ```
 
-Re-running is safe: contracts already verified on a backend are skipped. `--etherscan-only`,
-`--sourcify-only` and `--sourcify-server <url>` narrow or redirect the run; any other flag passes
-through to `rocketh-verify`. A failure is reported by name and exits non-zero only after the rest of
+Re-running is safe: contracts already verified on a backend are skipped. A contract behind a proxy
+has three records: the proxy, the implementation, and a combined one that pairs the proxy's address
+with the implementation's code. Sourcify skips the combined record, because that code is not what runs
+at the address; the other two records verify the address and the implementation. `--etherscan-only`,
+`--sourcify-only` and `--sourcify-server <url>` narrow or redirect the run, and `--contract <name>`
+verifies only that record (repeat it to name more; a name no set holds stops the run). Any other flag
+passes through to `rocketh-verify`. A failure is reported by name and exits non-zero only after the rest of
 the set has been attempted, so one failure does not hide the others.
 
 Etherscan answers only a few calls per second per API key, and its "already verified" lookups count
@@ -1269,7 +1338,8 @@ bun run migration -- fork full --network sepolia --csv-file ./csv-data/ens-regis
   [--require-full-coverage] [--resolution-names <comma-separated>]
 ```
 
-Spawns a local Anvil fork of the network RPC (default port 8547 sepolia / 8548 mainnet), impersonates
+Spawns a local Anvil fork of the network RPC (default port 8547 sepolia / 8548 mainnet) on the Osaka
+hardfork, which gasless DNS names need to verify their P-256 DNSSEC signatures, impersonates
 the deployer, owner, v1 owner, URP admins, and BatchRegistrar owner, and runs phases 1–8 in order with
 smoke checks interleaved (phase 8 only when the owner is not the deployer):
 
@@ -1377,6 +1447,32 @@ table as [`docs/addresses/<network>.md`](./addresses), which only tracks a netwo
 deployment. A `clean-testnet` namespace also gets a second section listing the ENSv1 contracts it
 deployed, since the v1 stack lives in `deployments/v1/<namespace>`.
 
+Both tables give one address per contract: the latest deployed one, taken from the namespace and from
+`deployments/<namespace>-adhoc`, where `bun run deploy:contract` records the contracts it deploys one at
+a time. Archived records are left out. The latest deployment is not necessarily in use: some contracts
+take a DAO vote, or an upgrade of the contracts that use them, first.
+
+A changelog below the table lists every address of each contract that was deployed more than once or
+deployed ad hoc, newest first, including the archived ones. Each row gives the UTC time its block was
+mined, read from the chain. Archives of replaced records are named `<namespace>-<kind>-<YYYYMMDD>`, with
+`-r<N>` added when the name is taken, where the kind is `redeploy` or `root`; `deploy:contract` and the
+redeploy phases write them.
+
+To drop a deployment that will not be used, archive its record by hand:
+
+1. Create `deployments/<namespace>-redeploy-<YYYYMMDD>` (for example `mainnet-adhoc-redeploy-20261109`).
+2. Move the record `<Name>.json` into it, copy `.chain` from `<namespace>`, and copy
+   `build-info/<buildInfoId>.json`, so the archived contract can still be verified.
+3. Run `bun run docs:addresses --network <network>`. The table then shows the previous record of the
+   contract, and the changelog keeps the dropped address.
+
+After each deploy to a public chain recorded in the canonical tree, `deploy:contract` rewrites both
+tables of a network with a published page (mainnet, sepolia). If the RPC refuses the reads of block
+times, the deploy still succeeds and prints the command that rewrites them. `deploy:contract` refuses to
+record into such a network's namespaces through a local node, a virtual testnet or a development node such
+as a fork; pass `--deployments-dir` or another `--deployment-network` to rehearse. To rewrite the tables by
+hand, run `bun run docs:addresses --network <network>` with `--rpc-url`, or with `<NETWORK>_RPC_URL` set.
+
 Beside it, `deployments/<namespace>/roles.md` records who controls the deployment, on any network.
 `phase verify-roles` writes it each time it runs, from the same reads it audits, so the file always
 matches an audited state. It lists every role held on each contract, each contract's `owner()` and
@@ -1477,6 +1573,15 @@ instead (rocketh is idempotent, sending only the not-yet-deployed contracts). Se
 [`deployments/README.md`](../deployments/README.md) for the namespace layout, archiving, git-tracking,
 and idempotency rules.
 
+Sepolia's mock USDC survives the archive, because external consumers pin that faucet token's
+address. When the namespace has no `MockUSDC` record, its record is copied from the newest dated
+archive that holds one. The deploy step keeps the record only while its executable code and
+constructor arguments match the current build and the address still has code on chain. Only the
+compiler's metadata trailer is ignored, so a metadata-only change keeps the token. The mock is
+supply-capped and its per-call mint limit bounds each faucet mint, so a record from an older
+unrestricted build does not match and the current mock is deployed once at a new address. Every other
+contract in the archived namespace is left behind.
+
 ### CLI commands
 
 | Command | Purpose |
@@ -1498,6 +1603,7 @@ and idempotency rules.
 | `fixture docs` | Offline: rewrite `deployments/<namespace>/fixtures.md` for an already-seeded run |
 | `phase deploy-v2` | Phase 1: deploy the v2 contracts, reverse adapters and HCA stack, with the registrar grant deferred |
 | `phase reclaim-v1-registrar-ownership` | Re-migration only: reclaim v1 `BaseRegistrar` ownership from a prior `ETHRenewerV1` |
+| `phase retire-previous-v2-roles` | Re-migration only: revoke the root roles superseded deployments' contracts hold on their own registries |
 | `phase disable-v1-registrars` | Phase 3: revoke every v1 authorization the active deployment did not grant |
 | `phase set-v1-reverse-default-resolver` | Point the v1 `ReverseRegistrar` default resolver at the v1 `PublicResolver` (v1-owner write) |
 | `phase verify-v1-registrars-disabled` | Verify no v1 authorization outside the active deployment is enabled (`--require-active-grants` also asserts the active deployment's own grants are present — run it after phase 4) |
