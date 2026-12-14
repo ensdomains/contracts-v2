@@ -417,9 +417,11 @@ A reusable HCA session authorization binds these values:
 - HCA session nonce
 - Execution-fee limits
 
-The fee limits specify the refund token, exchange rate, gas overhead, and maximum token amount. A sponsored session also needs them. The validator rejects an authorization with a zero refund token, exchange rate, or maximum token amount. Use the payment token as the refund token, because a session can pull wallet funds only in the refund token.
+The execution fee is optional, but the limits are not. An operation can have no fee. The validator accepts it and does not compare it with the limits. Each authorization must still contain a refund token, an exchange rate, and a maximum token amount that are not zero. The gas overhead can be zero. If the application always sponsors the session, set the exchange rate and maximum token amount to `1` and the gas overhead to `0`.
 
-The fee limits apply to each operation. They are not a total for the session. The validator also does not limit the number of registrations or the amount of a registrar approval. The expiry, `revokeSessions()`, and the HCA token balance limit the total spend. Keep only the necessary funds in the HCA.
+Use the payment token as the refund token, also for a sponsored session. A session can pull wallet funds only in the refund token.
+
+The fee limits apply to each same-chain operation. They are not a total for the session. A cross-chain operation has no execution fee on the destination chain. The source session limits its cost. The validator does not limit the number of registrations or the amount of a registrar approval. The expiry, `revokeSessions()`, and the HCA token balance limit the total spend. Keep only the necessary funds in the HCA.
 
 The session permits:
 
@@ -569,6 +571,8 @@ Each session must name its account, chain, salt, and session key. The salt is th
 | Destination | `hcaSessionNonce`, `validUntil`, `resolver`, `refundToken`, `maxRefundExchangeRate`, `maxRefundGasOverhead`, `maxRefundAmount` |
 | Source      | `owner`, `validUntil`, `sourceToken`, `destinationRecipient`, `destinationToken`, `destinationChainId`, `maxSourceAmount`, `maxDestinationAmount` |
 
+Read `hcaSessionNonce` from `ownerAndSessionNonce()` on the HCA. Use zero if the HCA is not deployed.
+
 Call `experimental_getSessionDetails(sessions)` on the HCA account. Set `details.data.domain` to the [signing domain](#session-signing-domain) of the HCA validator, then call `experimental_signEnableSession(details)` once. Keep the SDK's session types, message, and ordered chain digests. The result does not select a payment route and does not move funds.
 
 Use the HCA entry for a same-chain route. For a cross-chain route, also use the entry for the selected source Nexus. One source session is sufficient when the user selects the source first. Include each offered source when the user selects it after authorization. Do not ask the wallet to sign a Permit2 message.
@@ -603,7 +607,7 @@ When an HCA uses a validator that requires the ENS domain, discard and replace i
 
 If an authorization under the SDK's default domain included a source Nexus, act now on every network. A new HCA validator does not revoke that signature on the Nexus. Do these steps:
 
-1. Revoke the emissary session nonce of the Nexus. This prevents a later use of the signature to enable a session. It does not remove a session that is already enabled.
+1. Call `revokeNonce(bytes12(0))` on the Smart Session emissary from the Nexus. A call from the wallet changes the nonce of the wallet, not the nonce of the Nexus. Make sure that `getNonce(nexus, bytes12(0))` is more than zero. This prevents a later use of the signature to enable a session. It does not remove a session that is already enabled.
 2. Move all funds out of the Nexus and set its token allowances from the wallet to zero.
 3. Stop using the Nexus. Use a new Nexus for later funding. The HCA validators accept only an emissary session nonce of zero.
 
