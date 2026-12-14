@@ -18,7 +18,7 @@ The HCA can:
 
 The HCA gives an application a continuous in-app experience. A valid session can complete later ENS actions without another wallet prompt. A Rhinestone route can sponsor execution or charge its cost in a supported stablecoin.
 
-The HCA is not the user's identity or a general wallet. It does not own registered names. `ETHRegistrar` assigns each name to the wallet. The wallet also receives resolver `ROLES.ALL` during registration.
+The HCA is not the user's identity or a general wallet. It does not own registered names. `ETHRegistrar` assigns each name to the wallet. When a session deploys the resolver, the wallet also receives resolver `ROLES.ALL`.
 
 The HCA keeps its resolver roles after registration. These roles support later session actions. The wallet can revoke the roles or invalidate the reusable session authorization.
 
@@ -35,7 +35,7 @@ A registration uses an HCA on the registration chain. A cross-chain registration
 | `PermissionedResolver`        | Stores records and grants the HCA and wallet permission to manage them.    |
 | `HCAOwnerAndSessionValidator` | Validates owner actions and the fixed ENS session policy.                  |
 | `HCAFundingSessionValidator`  | Limits how a source Nexus can fund the HCA.                                |
-| `PermissionedAddressSet`      | Stores the implementation upgrades that the DAO permits.                   |
+| `PermissionedAddressSet`      | Stores the implementation upgrades that its owner permits.                 |
 
 The HCA uses a Nexus implementation with a fixed validator and executor. Nexus authorizes the fixed
 executor directly from the immutable account configuration, so HCA proxy initialization does not
@@ -89,7 +89,7 @@ Complete these checks before you use an HCA that already has code:
 1. Calculate the expected HCA address.
 2. Call `owner()`. The result must equal the connected wallet.
 3. Call `accountId()`. The result must equal `ens-standalone-hca.1.1.0`.
-4. Call `VerifiableFactory.verifyContract(hca)`. At launch, the result must equal the initial implementation. After an upgrade, it must equal an implementation that the DAO approved.
+4. Call `verifyContract(hca)` on the factory that `StandaloneHCAFactory.VERIFIABLE_FACTORY()` returns. At launch, the result must equal the initial implementation. After an upgrade, it must equal an implementation that the upgrade set approved.
 5. Call `StandaloneHCAFactory.authorizedOwnerOf(hca)`. The result must equal the connected wallet.
 
 Stop if a check fails. Do not select a different account without user approval.
@@ -118,39 +118,69 @@ replacement-adapter grants followed by revocations of every recorded prior adapt
 `execute-owner-txs` step applies those controller changes. After it completes, verify that both
 replacement adapters are controllers and every superseded adapter is not.
 
-### Test networks
+### Deployed networks
 
-Sepolia remains the current core registration network. The checked-in HCA deployments predate the
-stateless validator source in this branch and must not be enabled for that flow.
+The shared HCA contracts are live on Ethereum mainnet and Sepolia.
 
-| Use          | Network          |   Chain ID | Payment token                                        | Funding validator                            | HCA frontend status          |
-| ------------ | ---------------- | ---------: | ---------------------------------------------------- | -------------------------------------------- | ---------------------------- |
-| Registration | Sepolia          | `11155111` | USDC at `0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238` | Not applicable                               | Pending compatible deploy    |
-| Source       | Base Sepolia     |    `84532` | USDC at `0x036CbD53842c5426634e7929541eC2318f3dCF7e` | `0x6FC0FdE0960003AcB24810FFd5dB6224B3d88974` | Legacy; do not enable        |
-| Source       | Arbitrum Sepolia |   `421614` | USDC at `0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d` | Not deployed                                 | Do not enable                |
+| Use          | Network          |   Chain ID | Payment token                                        | Funding validator                            | Session signing domain  | Status                |
+| ------------ | ---------------- | ---------: | ---------------------------------------------------- | -------------------------------------------- | ----------------------- | --------------------- |
+| Registration | Ethereum mainnet |        `1` | USDC at `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48` | Not applicable                               | `SmartSessionEmissary`  | Same-chain routes     |
+| Registration | Sepolia          | `11155111` | USDC at `0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238` | Not applicable                               | `ENS HCA Authorization` | Same-chain routes     |
+| Source       | Base Sepolia     |    `84532` | USDC at `0x036CbD53842c5426634e7929541eC2318f3dCF7e` | `0x6FC0FdE0960003AcB24810FFd5dB6224B3d88974` | Not compatible          | Legacy; do not enable |
+| Source       | Arbitrum Sepolia |   `421614` | USDC at `0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d` | Not deployed                                 | Not applicable          | Do not enable         |
 
-Use the [Sepolia deployment address table](../contracts/docs/addresses/sepolia.md) to reconcile
-shared contract deployments. Do not publish its legacy HCA entries in an enabled frontend manifest.
-A compatible frontend deployment needs these entries:
+The rent price oracle of the registrar decides which payment tokens a registration can use. The table
+gives one token for each network.
+
+Get the shared contract addresses from the [mainnet](../contracts/docs/addresses/mainnet.md) and
+[Sepolia](../contracts/docs/addresses/sepolia.md) address tables. A frontend deployment needs these
+entries:
 
 - `DefaultReverseRegistrarAdapter`
 - `ETHRegistrar`
 - `HCAOwnerAndSessionValidator`
 - `PermissionedResolverImpl`
+- `ReverseRegistrarAdapter`
 - `StandaloneHCAFactory`
 - `StandaloneHCAImplementation`
-- `VerifiableFactory`
+- `VerifiableFactory`, read from `StandaloneHCAFactory.VERIFIABLE_FACTORY()`
+
+Do not take the `VerifiableFactory` address from the mainnet table. The table lists a later deployment
+that the HCA contracts do not use. The HCA contracts use
+`0x77510ba162dfeA3d8989E3f0928a691B345730D2`. A different factory gives a wrong HCA address. Tokens
+sent to a wrong address cannot be recovered.
+
+#### Session signing domain
+
+The wallet signs a session authorization under an EIP-712 domain. Each validator accepts one domain
+only:
+
+- The Sepolia validator accepts `{ name: "ENS HCA Authorization", version: "1" }`. The validator
+  source in this repository uses the same domain.
+- The mainnet validator was deployed before this domain was added to the source. It accepts only
+  `{ name: "SmartSessionEmissary", version: "1" }`. This is the default domain of the SDK.
+
+Select the domain for the validator of the HCA's current implementation. Each listed deployment has
+one validator. A signature under the other domain fails validation.
+
+The SDK default domain also authorizes the Smart Session emissary on a Nexus. That authorization does
+not include the limits of the HCA validators. Include a source Nexus session only when these two
+conditions are true:
+
+- The registration network uses the `ENS HCA Authorization` domain.
+- The source network has a compatible funding validator.
+
+On mainnet, sign the HCA session only.
+
+#### Source networks
 
 Each enabled source network needs an approved `HCAFundingSessionValidator` compiled from the
 compatible source. Put its address in the frontend network manifest. Do not deploy this validator
 for a user.
 
-The historical addresses remain in the deployment records as on-chain facts. They do not prove
-compatibility with the stateless destination or source validator formats. Until compatible shared
-contracts are deployed and recorded, operators must provide proof-deployment overrides and keep the
-HCA frontend disabled.
-
-These networks do not prove mainnet support.
+The deployment records contain only the Base Sepolia funding validator. It predates the current
+proof format and signing domain. Keep cross-chain routes disabled on all networks until a compatible
+funding validator is deployed and recorded.
 
 ## User routes
 
@@ -172,9 +202,9 @@ Manager means the ENS Manager application. Explorer means the ENS Explorer appli
 
 Manager must select the supported route with the fewest wallet interactions. Explorer can show all supported routes and their interaction counts.
 
-The same-chain and cross-chain stablecoin routes have historical live proofs. The ENS-domain authorization needs a new live proof after compatible validator deployment.
+The same-chain and cross-chain stablecoin routes have historical live proofs. The live Sepolia validator accepts same-chain session commits signed under the ENS domain. The cross-chain route needs a new live proof after a compatible funding validator is deployed.
 
-One multi-chain session authorization can support either stablecoin route. The wallet signs it under the `ENS HCA Authorization` EIP-712 domain before route selection. A same-chain route uses the HCA session. A cross-chain route also uses the session for the selected source Nexus.
+Where cross-chain routes are enabled, one multi-chain session authorization can support either stablecoin route. The wallet signs it before route selection, under the [signing domain](#session-signing-domain) of the HCA validator. A same-chain route uses the HCA session. A cross-chain route also uses the session for the selected source Nexus.
 
 ## Registration
 
@@ -240,7 +270,7 @@ The first Rhinestone request contains these source calls:
 
 The first session action calls `ETHRegistrar.commit(commitment)`. Its signature envelope carries the owner-authorized session proof and the execution-fee limits.
 
-The session key submits the full commit request. The first request also carries the wallet's session authorization. After the delay, the session key submits the reveal batch. The wallet does not sign again. The route has two wallet signatures, no wallet transaction, and no native-gas requirement.
+The session key submits the full commit request. Each session request carries the saved wallet authorization. After the delay, the session key submits the reveal batch. The wallet does not sign again. The route has two wallet signatures, no wallet transaction, and no native-gas requirement.
 
 The same-chain route moves its selected budget into the HCA during the commit request. Unused USDC stays in the user-owned HCA. The user can use it for later operations or recover it with `executeByOwner`.
 
@@ -313,7 +343,7 @@ When `PermissionedResolver.setName(...)` targets the wallet's Ethereum `addr.rev
 
 If any call fails, the full batch reverts. The registrar does not keep the payment. It does not consume the commitment.
 
-The HCA keeps its resolver roles. The wallet becomes a co-administrator. Do not revoke the HCA roles after registration.
+The HCA keeps its resolver roles. When the batch deploys the resolver, the wallet becomes a co-administrator. Do not revoke the HCA roles after registration.
 
 The same HCA, resolver, and session can register more names. Each name needs a new commitment. A session for a different resolver needs new wallet authorization.
 
@@ -323,7 +353,7 @@ The same HCA, resolver, and session can register more names. Each name needs a n
 
 A valid session can change supported resolver records. It can also call `setNameWithHCA(wallet, name)` and `claimWithHCA(wallet, resolver)`. These actions do not need a new wallet prompt.
 
-The session can select the record values and primary-name string. The HCA must still own the required resolver roles. The reverse adapter must trust the HCA implementation. A reverse claim must name the wallet and use the session resolver or the zero address.
+The session can select the record values and primary-name string. The HCA must still own the required resolver roles. The reverse adapter must use the `StandaloneHCAFactory` that certified the HCA. A reverse claim must name the wallet and use the session resolver or the zero address.
 
 ### Renewal
 
@@ -369,7 +399,11 @@ An HCA upgrade needs all these approvals:
 - The current implementation's upgrade set permits the new implementation.
 - The predecessor set of the new implementation permits the current implementation.
 
-The DAO controls the sets. The initial implementation has no predecessor set. A deployed HCA cannot upgrade to the initial implementation.
+The owner of each set controls its approvals. On mainnet, this is the DAO. The initial implementation has no predecessor set. A deployed HCA cannot upgrade to the initial implementation.
+
+The [deployment script](../contracts/deploy/hca/03_StandaloneHCAImplementation.ts) gives an implementation no predecessor set. An implementation from this script can initialize new HCAs, but an existing HCA cannot upgrade to it. Deploy an upgrade target with a predecessor set.
+
+The validator is fixed in the implementation. An existing HCA needs an upgrade to use a new validator or signing domain.
 
 ## Session policy
 
@@ -381,9 +415,13 @@ A reusable HCA session authorization binds these values:
 - Expiry
 - Resolver
 - HCA session nonce
-- Optional execution-fee limits
+- Execution-fee limits
 
-The fee limits specify the refund token, exchange rate, gas overhead, and maximum token amount.
+The execution fee is optional, but the limits are not. An operation can have no fee. The validator accepts it and does not compare it with the limits. Each authorization must still contain a refund token, an exchange rate, and a maximum token amount that are not zero. The gas overhead can be zero. If the application always sponsors the session, set the exchange rate and maximum token amount to `1` and the gas overhead to `0`.
+
+Use the payment token as the refund token, also for a sponsored session. A session can pull wallet funds only in the refund token.
+
+The fee limits apply to each same-chain operation. They are not a total for the session. A cross-chain operation has no execution fee on the destination chain. The source session limits its cost. The validator does not limit the number of registrations or the amount of a registrar approval. The expiry, `revokeSessions()`, and the HCA token balance limit the total spend. Keep only the necessary funds in the HCA.
 
 The session permits:
 
@@ -401,8 +439,7 @@ The validator applies these rules:
 - Registration must use the resolver in the session.
 - Every registrar call and registrar payment-token approval in a batch must use the same registrar.
 - A new resolver must use the approved `PermissionedResolver` implementation, grant root `ROLES.ALL` to exactly the HCA and wallet, and include only supported resolver setters in its initializer multicall.
-- An existing resolver must verify against the approved implementation.
-- Every registration must give root `ROLES.ALL` to the wallet.
+- An existing resolver must verify against the approved implementation. The validator does not check which accounts have roles on it.
 - A registrar approval can name only the batch's current root `ROLE_REGISTRAR` holder as spender.
 - An execution-fee approval must match the signed fee and the session limits.
 - A first same-chain action can use one wallet permit followed by the same-value transfer into the HCA.
@@ -425,13 +462,15 @@ The session does not permit:
 
 ### Source funding session
 
-One multi-chain authorization must include the destination HCA and one source session. It can include more source sessions. This lets the user select a listed source later.
+For a cross-chain route, one multi-chain authorization includes the destination HCA and at least one source session. It can include more source sessions. This lets the user select a listed source later.
 
 Each source session fixes these values:
 
 - Wallet, session key, and expiry
 - Source token and maximum source amount
 - Destination HCA, chain, token, and maximum destination amount
+
+The maximum amounts apply to each claim. They are not a total for the session. The stablecoin allowance to the Nexus limits the total source amount. A permit in a claim cannot be more than the maximum source amount and cannot expire after the session. Set the maximum source amount to cover the commit and reveal claims together.
 
 For each claim, `HCAFundingSessionValidator` checks the owner authorization, session signature, Permit2 claim, and source calls. It permits only the required stablecoin permit, wallet-to-Nexus transfer, and Permit2 approval.
 
@@ -447,7 +486,7 @@ The native stablecoin permit must cover the commit claim and the later reveal cl
 
 ### SDK
 
-This repository uses `@rhinestone/sdk` version `1.8.0` with the Bun patch at [`patches/@rhinestone%2Fsdk@1.8.0.patch`](../patches/@rhinestone%2Fsdk@1.8.0.patch).
+This repository uses `@rhinestone/sdk` version `1.8.0` with the Bun patch at [`patches/@rhinestone%2Fsdk@1.8.0.patch`](../patches/@rhinestone%252Fsdk@1.8.0.patch).
 
 Stock SDK `1.8.0` does not support this standalone HCA. Use the patch or a later SDK release that contains the same support.
 
@@ -493,7 +532,7 @@ const accountConfig = {
 
 Call `sdk.createAccount(accountConfig)` to derive a new or predicted HCA. If verified code exists, call `sdk.createAccount({...accountConfig, initData: {address: hca}})`.
 
-Set `proxyLogic` to the result of `VerifiableFactory.proxyLogic()` for the selected network.
+Set `verifiableFactory` to the result of `StandaloneHCAFactory.VERIFIABLE_FACTORY()` for the selected network. Set `proxyLogic` to the result of `proxyLogic()` on that factory.
 
 Do not add recovery configuration or other modules. The HCA blocks module changes.
 
@@ -508,28 +547,71 @@ Select one resolver salt. Derive the resolver as a `VerifiableFactory` proxy wit
 | Deployer       | HCA                                                                            |
 | Implementation | Approved `PermissionedResolverImpl`                                            |
 | Salt           | Frontend-selected resolver salt                                                |
-| Initializer    | Root `ROLES.ALL` grants for the HCA and wallet plus supported exact-name records |
+| Initializer    | Root `ROLES.ALL` grants for the HCA, then the wallet, plus supported exact-name records |
 
 Bind the session to this exact resolver. One session can use the resolver for more than one name. A different resolver needs a new session authorization.
+
+For an existing resolver, check that the HCA and wallet have the necessary roles before the wallet signs.
 
 ### Session authorization
 
 Use one ECDSA session key. Store it with the same protection as other application session keys.
 
-Create these sessions before the wallet selects a same-chain or cross-chain route:
+Create these sessions before the wallet selects a route:
 
 - One destination session for the HCA
-- One or more source sessions for the payment options in the authorization
+- Where cross-chain routes are enabled, one or more source sessions for the payment options in the authorization
 
-Each session must name its account, chain, salt, and session key. Call `experimental_getSessionDetails(sessions)` on the HCA account. Change `details.data.domain` to `{ name: "ENS HCA Authorization", version: "1" }` before calling `experimental_signEnableSession(details)` once. Keep the SDK's session types, message, and ordered chain digests. The result does not select a payment route and does not move funds. Both HCA validators require this domain; the SDK's default `SmartSessionEmissary` domain authorizes the Nexus emissary and must not be used for HCA sessions.
+On mainnet, create the HCA session only. See [Session signing domain](#session-signing-domain).
+
+Each session must name its account, chain, salt, and session key. The salt is the hash of the session limits. The validator rejects other salts. Calculate it with these fields, in this order:
+
+| Session     | `keccak256(abi.encode(...))` fields |
+| ----------- | ----------------------------------- |
+| Destination | `hcaSessionNonce`, `validUntil`, `resolver`, `refundToken`, `maxRefundExchangeRate`, `maxRefundGasOverhead`, `maxRefundAmount` |
+| Source      | `owner`, `validUntil`, `sourceToken`, `destinationRecipient`, `destinationToken`, `destinationChainId`, `maxSourceAmount`, `maxDestinationAmount` |
+
+Read `hcaSessionNonce` from `ownerAndSessionNonce()` on the HCA. Use zero if the HCA is not deployed.
+
+Call `experimental_getSessionDetails(sessions)` on the HCA account. Set `details.data.domain` to the [signing domain](#session-signing-domain) of the HCA validator, then call `experimental_signEnableSession(details)` once. Keep the SDK's session types, message, and ordered chain digests. The result does not select a payment route and does not move funds.
 
 Use the HCA entry for a same-chain route. For a cross-chain route, also use the entry for the selected source Nexus. One source session is sufficient when the user selects the source first. Include each offered source when the user selects it after authorization. Do not ask the wallet to sign a Permit2 message.
 
-Pass the signed authorization as `enableData` for every destination session request. The SDK packages it into the HCA signature envelope; do not add a validator call to the HCA action list. The same authorization can be reused until its expiry or until the owner increments the HCA session nonce.
+Pass the signed authorization as `enableData` for every destination session request:
+
+```ts
+const enableData = {
+	userSignature,
+	hashesAndChainIds: details.hashesAndChainIds,
+	sessionToEnableIndex: 0, // position of the HCA session in `sessions`
+	hcaSessionNonce,
+	hcaSessionConfig: {
+		sessionKey,
+		validUntil,
+		resolver,
+		refundToken,
+		maxRefundExchangeRate,
+		maxRefundGasOverhead,
+		maxRefundAmount,
+	},
+};
+```
+
+Use the values from the signed salt. For a source session, pass only `userSignature`, `hashesAndChainIds`, and the index of that session.
+
+The SDK packages `enableData` into the HCA signature envelope; do not add a validator call to the HCA action list. The validator rejects a session request without `enableData`. The same authorization can be reused until its expiry or until the owner increments the HCA session nonce.
 
 `experimental_isSessionEnabled(session)` remains false for the stateless destination validator. Persist the signed authorization with the session state instead of treating on-chain enablement as the resume signal.
 
-Previously saved authorizations signed under the SDK's default domain must be discarded and replaced. A new HCA validator does not revoke those old signatures on a source Nexus. Revoke the source Nexus's emissary session nonce before using that Nexus again; retire the Nexus if revocation cannot be confirmed. Removing its intent executor can stop the reported execution path while it remains uninstalled, but does not invalidate the signature. The HCA session nonce only invalidates HCA validator use; it does not revoke an emissary authorization.
+When an HCA uses a validator that requires the ENS domain, discard and replace its saved authorizations that use the SDK's default domain.
+
+If an authorization under the SDK's default domain included a source Nexus, act now on every network. A new HCA validator does not revoke that signature on the Nexus. Do these steps:
+
+1. Call `revokeNonce(bytes12(0))` on the Smart Session emissary from the Nexus. A call from the wallet changes the nonce of the wallet, not the nonce of the Nexus. Make sure that `getNonce(nexus, bytes12(0))` is more than zero. This prevents a later use of the signature to enable a session. It does not remove a session that is already enabled.
+2. Move all funds out of the Nexus and set its token allowances from the wallet to zero.
+3. Stop using the Nexus. Use a new Nexus for later funding. The HCA validators accept only an emissary session nonce of zero.
+
+Removing the intent executor from the Nexus can stop the reported execution path while it remains uninstalled, but does not invalidate the signature. The HCA session nonce only invalidates HCA validator use; it does not revoke an emissary authorization.
 
 The patched SDK and HCA validators use this compact transport encoding:
 
@@ -575,16 +657,16 @@ Use these request parts for each route:
 | Request            | Source work                                           | HCA calls                                | Signer                                                             |
 | ------------------ | ----------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------ |
 | Same-chain commit  | Stablecoin permit and transfer to HCA, when needed    | `commit`                                 | Destination session with reusable wallet authorization             |
-| Same-chain reveal  | None                                                  | Reveal batch                             | Session key                                                        |
+| Same-chain reveal  | None                                                  | Reveal batch                             | Destination session with reusable wallet authorization             |
 | Cross-chain commit | Permit and exact commit-cost transfer to source Nexus | `commit`                                 | Source and destination sessions with reusable wallet authorization |
-| Cross-chain reveal | Exact reveal-cost transfer to source Nexus            | Reveal batch                             | Source and destination sessions                                    |
-| Later name update  | None                                                  | Supported resolver or primary-name calls | Destination session                                                |
+| Cross-chain reveal | Exact reveal-cost transfer to source Nexus            | Reveal batch                             | Source and destination sessions with reusable wallet authorization |
+| Later name update  | None                                                  | Supported resolver or primary-name calls | Destination session with reusable wallet authorization             |
 
 For an unsponsored route, set the supported stablecoin as `feeAsset`. Disable gas, bridge, and swap sponsorship. Let the SDK add its Permit2 claim, account setup, route fees, and required approvals.
 
 For a cross-chain route, pass the full destination HCA configuration as the recipient. Do not pass only the HCA address. Select Across as the settlement layer.
 
-For the first cross-chain commit, attach the multi-chain enable data to both session entries. The destination call list contains `ETHRegistrar.commit(commitment)`; the destination authorization remains in the signature envelope.
+For each cross-chain request, attach the multi-chain enable data to both session entries. The destination call list contains `ETHRegistrar.commit(commitment)`; the destination authorization remains in the signature envelope.
 
 For the reveal, refresh the price and quote. Pull only the reveal quote from the wallet. Do not reuse the first quote. Do not request another wallet signature.
 
@@ -645,16 +727,17 @@ Frontend feature code must use the Rhinestone SDK. It must not call port `3007` 
 
 ## Verification
 
-The checked-in Sepolia HCA implementation, destination validator, and Base Sepolia funding validator
-are legacy deployments. They do not match the stateless sources in this branch. Do not run the live
-proof against the default deployment records.
+The live proof uses the Sepolia deployment records by default. These records match the sources in this
+repository.
 
-After compatible shared contracts are deployed, run a live proof from `contracts` with
-`HCA_PERMISSIONED_RESOLVER_IMPL`, `HCA_OWNER_AND_SESSION_VALIDATOR`,
-`HCA_STANDALONE_HCA_IMPLEMENTATION`, and, for cross-chain routes,
-`HCA_FUNDING_SESSION_VALIDATOR` set to those proof deployments:
+The recorded Base Sepolia funding validator does not match the sources. The `cross-chain`,
+`same-chain-usdc`, and `same-session` routes sign a multi-chain authorization that includes a source
+Nexus. Set `HCA_FUNDING_SESSION_VALIDATOR` to a compatible deployment before you run one of them.
+
+Run a live proof from `contracts`:
 
 ```sh
+HCA_FUNDING_SESSION_VALIDATOR=<compatible-funding-validator> \
 HCA_OWNER_KEY_FILE=<fresh-wallet-key-file> \
 bun run check:hca-live -- cross-chain
 ```
@@ -667,19 +750,21 @@ Use `bun run check:hca-live -- --help` to list all proof routes. Each command ch
 | `bun run check:hca-live -- same-chain-usdc`            | Same-chain registration paid with wallet USDC                       |
 | `bun run check:hca-live -- same-session`               | Same authorization used for same-chain and cross-chain registration |
 | `bun run check:hca-live -- cross-chain`                | Deferred cross-chain registration with two wallet signatures        |
-| `bun run check:hca-live -- cross-chain-upfront-permit` | Comparison route that pulls the source budget at commit             |
-| `bun run check:hca-live -- cross-chain-wallet-funded`  | Comparison route with a wallet funding transaction                  |
 
-For the cross-chain proof, fund the printed wallet with Base Sepolia USDC. Do not fund it with native gas. The command also needs Sepolia and Base Sepolia RPC URLs, `DEPLOYER_KEY`, and `RHINESTONE_API_KEY`.
+The script also lists `cross-chain-upfront-permit` and `cross-chain-wallet-funded`. These comparison routes do not run, because the script does not create a source-chain client for them.
+
+Every command needs `SEPOLIA_RPC_URL`, `DEPLOYER_KEY`, and `RHINESTONE_API_KEY`. The `cross-chain`, `same-chain-usdc`, and `same-session` commands also need `BASE_SEPOLIA_RPC_URL`.
+
+For the cross-chain proof, fund the printed wallet with Base Sepolia USDC. Do not fund it with native gas.
 
 The same-chain commands need `HCA_OWNER_KEY` for a fresh Sepolia wallet with enough USDC. The `same-chain-usdc` route also charges execution fees in USDC.
 
 The `same-session` command needs `HCA_OWNER_KEY_FILE`. Its wallet needs enough USDC on Sepolia and Base Sepolia because the command proves both choices in sequence.
 Its generated labels are twelve ASCII characters, keeping the corresponding `https://euc.li/<label>.eth` avatar within Solidity's 31-byte short-string representation for consistent gas measurements.
 
-The current historical Sepolia addresses are listed in
+The current Sepolia addresses are listed in
 [`contracts/docs/addresses/sepolia.md`](../contracts/docs/addresses/sepolia.md), and the Base Sepolia
 deployment record is stored in
 [`contracts/deployments/base-sepolia/HCAFundingSessionValidator.json`](../contracts/deployments/base-sepolia/HCAFundingSessionValidator.json).
-These records must be regenerated only as part of an actual compatible deployment; do not edit them
+Regenerate these records only as part of an actual deployment; do not edit them
 to describe locally compiled bytecode that has not been deployed.

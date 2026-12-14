@@ -114,7 +114,7 @@ to the name owner.
 
 HCA deploys as shared infrastructure only — the validator, factory, upgrade set and standalone
 implementation. Individual owner-bound HCAs stay counterfactual and are created lazily through the
-factory. Sepolia uses the fixed Rhinestone intent executor and production USDC addresses from
+factory. Mainnet and Sepolia use the fixed Rhinestone intent executor and production USDC addresses from
 [`script/deploy-constants.ts`](../script/deploy-constants.ts), overridable through the `HCA_*`
 variables; local, test and clean-testnet deployments use mocks. `--resume --tags hca` refreshes that
 stack inside an existing namespace, redeploying only what changed and preparing grants for the
@@ -829,7 +829,7 @@ bun run compile                                      # forge + hardhat → gener
 export SEPOLIA_RPC_URL=<reliable paid sepolia RPC>   # phase 1 sends many txs
 export DEPLOYER_KEY=0x<fresh funded EOA>             # also owner (without --owner) / BatchRegistrar owner
 export SEPOLIA_V1_OWNER_KEY=0x<key for 0x0f32…2353>
-# HCA address variables are optional; Sepolia production defaults live in script/deploy-constants.ts.
+# HCA address variables are optional; the production defaults live in script/deploy-constants.ts.
 
 mkdir -p .dev/sepolia-live
 ```
@@ -1675,7 +1675,7 @@ flags/env). See `bunx hardhat migration <task> --help` for options.
 | `SEPOLIA_V1_OWNER_KEY` / `V1_OWNER_KEY` | v1 owner (`disable-v1-registrars` †, `set-v1-reverse-default-resolver`, `authorize-v1-renewer`, `activate-v1-*`, `authorize-testnet-v1-premigration-registrar`) |
 | `SEPOLIA_TOP_URP_OWNER_KEY` / `TOP_URP_OWNER_KEY` | Top URP admin (`phase switch-urp-to-managed`, bootstrap networks only) |
 | `OWNER_TX_KEY` | Generic signer for `phase execute-owner-txs` when no role-specific key matches |
-| `HCA_INTENT_EXECUTOR` | Optional intent-executor override; live/forked Sepolia defaults to the fixed Rhinestone address in `script/deploy-constants.ts` |
+| `HCA_INTENT_EXECUTOR` | Optional intent-executor override; live and forked mainnet and Sepolia default to the fixed Rhinestone address in `script/deploy-constants.ts` |
 | `HCA_ENTRY_POINT` | Optional HCA ERC-4337 EntryPoint override |
 | `HCA_GAS_REFUND_PAYMASTER` | Optional HCA validator gas-refund paymaster override |
 | `<PREFIX>_MNEMONIC`, `<PREFIX>_MNEMONIC_PATH`, `<PREFIX>_MNEMONIC_INDEX`, `<PREFIX>_MNEMONIC_PASSPHRASE` | Mnemonic-backed signer alternatives for `phase execute-owner-txs`; prefixes `OWNER_TX`, `SEPOLIA_V1_OWNER` / `V1_OWNER`, `SEPOLIA_TOP_URP_OWNER` / `TOP_URP_OWNER` |
