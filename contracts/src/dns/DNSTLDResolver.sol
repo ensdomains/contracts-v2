@@ -150,27 +150,7 @@ contract DNSTLDResolver is
         DNSSEC.RRSetWithSignature[] memory rrsets =
             abi.decode(response, (DNSSEC.RRSetWithSignature[]));
         (bytes memory data, ) = DNSSEC_ORACLE.verifyRRSet(rrsets);
-        uint256 i;
-        for (
-            RRUtils.RRIterator memory iter = RRUtils.iterateRRs(data, 0);
-            !RRUtils.done(iter);
-            RRUtils.next(iter)
-        ) {
-            if (_isTXTForName(iter, name)) {
-                ++i;
-            }
-        }
-        txts = new bytes[](i);
-        i = 0;
-        for (
-            RRUtils.RRIterator memory iter = RRUtils.iterateRRs(data, 0);
-            !RRUtils.done(iter);
-            RRUtils.next(iter)
-        ) {
-            if (_isTXTForName(iter, name)) {
-                txts[i++] = _readTXT(iter.data, iter.rdataOffset, iter.nextOffset);
-            }
-        }
+        (txts, ) = _findTXTsForName(data, name);
     }
 
     /// @inheritdoc IVerifiableResolver
@@ -313,18 +293,11 @@ contract DNSTLDResolver is
         DNSSEC.RRSetWithSignature[] memory rrsets =
             abi.decode(oracleWitness, (DNSSEC.RRSetWithSignature[]));
         (bytes memory data, ) = DNSSEC_ORACLE.verifyRRSet(rrsets);
-        for (
-            RRUtils.RRIterator memory iter = RRUtils.iterateRRs(data, 0);
-            !RRUtils.done(iter);
-            RRUtils.next(iter)
-        ) {
-            if (_isTXTForName(iter, name)) {
-                (resolver, context) = parseDNSSECRecord(
-                    _readTXT(iter.data, iter.rdataOffset, iter.nextOffset)
-                );
-                if (resolver != address(0)) {
-                    break; // https://github.com/ensdomains/ens-contracts/blob/289913d7e3923228675add09498d66920216fe9b/contracts/dnsregistrar/OffchainDNSResolver.sol#L111
-                }
+        (bytes[] memory txts, ) = _findTXTsForName(data, name);
+        for (uint256 i; i < txts.length; ++i) {
+            (resolver, context) = parseDNSSECRecord(txts[i]);
+            if (resolver != address(0)) {
+                break; // https://github.com/ensdomains/ens-contracts/blob/289913d7e3923228675add09498d66920216fe9b/contracts/dnsregistrar/OffchainDNSResolver.sol#L111
             }
         }
     }
@@ -362,12 +335,60 @@ contract DNSTLDResolver is
         }
     }
 
+    /// @dev Find all of the TXT records for the longest name match.
+    /// @param data The encoded record data.
+    /// @param name The DNS-encoded name.
+    /// @return txts The decoded DNS TXT data for `name[offset:]`.
+    /// @return offset The offset into `name` with TXT records.
+    function _findTXTsForName(bytes memory data, bytes memory name)
+        internal
+        pure
+        returns (bytes[] memory txts, uint256 offset)
+    {
+        RRUtils.RRIterator memory iter = RRUtils.iterateRRs(data, 0);
+        uint256 count;
+        for (;;) {
+            iter.nextOffset = 0;
+            for (;;) {
+                RRUtils.next(iter);
+                if (RRUtils.done(iter)) {
+                    break;
+                }
+                if (_isTXTForName(iter, name, offset)) {
+                    ++count;
+                }
+            }
+            if (count > 0) {
+                break;
+            }
+            uint8 size;
+            (size, offset) = NameCoder.nextLabel(name, offset);
+            if (size == 0) {
+                break;
+            }
+        }
+        txts = new bytes[](count);
+        if (count > 0) {
+            count = 0;
+            iter.nextOffset = 0;
+            for (;;) {
+                RRUtils.next(iter);
+                if (RRUtils.done(iter)) {
+                    break;
+                }
+                if (_isTXTForName(iter, name, offset)) {
+                    txts[count++] = _readTXT(iter.data, iter.rdataOffset, iter.nextOffset);
+                }
+            }
+        }
+    }
+
     /// @dev Returns `true` if `iter` points to a TXT record of class `IN` whose owner name
     ///      matches `name`.
     /// @param iter The current position in the resource-record iteration.
     /// @param name The DNS-encoded name to match against the record's owner name.
     /// @return `true` if the record is a matching Internet-class TXT record.
-    function _isTXTForName(RRUtils.RRIterator memory iter, bytes memory name)
+    function _isTXTForName(RRUtils.RRIterator memory iter, bytes memory name, uint256 offset)
         internal
         pure
         returns (bool)
@@ -375,7 +396,7 @@ contract DNSTLDResolver is
         return
             iter.class == RRUtils.CLASS_INET &&
             iter.dnstype == RRUtils.DNSTYPE_TXT &&
-            BytesUtils.equals(iter.data, iter.offset, name, 0, name.length);
+            BytesUtils.equals(iter.data, iter.offset, name, offset, name.length - offset);
     }
 
     /// @dev Decode `v[off:end]` as raw TXT chunks.
@@ -390,8 +411,9 @@ contract DNSTLDResolver is
         pure
         returns (bytes memory txt)
     {
-        if (end > v.length)
+        if (end > v.length) {
             revert InvalidTXT();
+        }
         txt = new bytes(end - off);
         assembly {
             let ptr := add(v, 32)
@@ -415,7 +437,8 @@ contract DNSTLDResolver is
             }
             mstore(txt, sub(ptr, add(txt, 32))) // truncate
         }
-        if (off != end)
+        if (off != end) {
             revert InvalidTXT(); // overflow or junk at end
+        }
     }
 }

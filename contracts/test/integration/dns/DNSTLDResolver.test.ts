@@ -22,6 +22,7 @@ import {
   COIN_TYPE_DEFAULT,
   COIN_TYPE_ETH,
   namehash,
+  dnsDecodeName,
 } from "../../utils/utils.js";
 import { deployV1Fixture } from "../fixtures/deployV1Fixture.js";
 import { deployV2Fixture } from "../fixtures/deployV2Fixture.js";
@@ -606,13 +607,8 @@ describe("DNSTLDResolver", () => {
       },
     });
 
-    function parseContext(name: string, context: string) {
-      const pos = context.indexOf(" ");
-      if (pos === -1) return context;
-      return name.replace(
-        new RegExp(`(^|\.)${context.slice(0, pos)}$`),
-        (_, x) => x + context.slice(pos + 1),
-      );
+    function fancyContext(context: string) {
+      return context.replace(" ", " => ");
     }
 
     for (const context of ["com eth", "test.com test.eth", "test.eth"]) {
@@ -622,8 +618,13 @@ describe("DNSTLDResolver", () => {
         return async () => {
           const F = await network.networkHelpers.loadFixture(fixture);
           const oldName = "test.com";
-          const newName = parseContext(oldName, context);
-          expectVar({ newName }).toStrictEqual("test.eth");
+          const newName = "test.eth";
+          await expect(
+            F.dnsAliasResolver.read.rewriteNameWithContext([
+              dnsEncodeName(oldName),
+              stringToHex(context),
+            ]),
+          ).resolves.toStrictEqual(dnsEncodeName(newName));
           const kp = {
             name: newName,
             addresses: [{ coinType: COIN_TYPE_ETH, value: testAddress }],
@@ -648,16 +649,9 @@ describe("DNSTLDResolver", () => {
             F.dnsAliasResolver.address,
             true,
           );
-          await expect(
-            F.dnsAliasResolver.read.rewriteNameWithContext([
-              dnsEncodeName(oldName),
-              stringToHex(context),
-            ]),
-          ).resolves.toStrictEqual(dnsEncodeName(newName));
         };
       }
-
-      describe(context.replace(" ", " => "), () => {
+      describe(fancyContext(context), () => {
         for (const multi of [false, true]) {
           for (const offchain of [false, true]) {
             for (const type of ["extended", "immediate", "old"]) {
@@ -677,6 +671,53 @@ describe("DNSTLDResolver", () => {
               );
             }
           }
+        }
+      });
+    }
+
+    for (const context of ["com eth", "test.com test.eth"]) {
+      describe(`wildcard: ${fancyContext(context)}`, () => {
+        for (const oldName of [
+          "test.com",
+          "sub.test.com",
+          "abc.sub.test.com",
+        ]) {
+          it(oldName, async () => {
+            const F = await network.networkHelpers.loadFixture(fixture);
+            await F.mockDNSSEC.write.setResponse([
+              encodeRRs([
+                makeTXT(
+                  "test.com",
+                  `ENS1 ${F.dnsAliasResolver.address} ${context}`,
+                ),
+              ]),
+            ]);
+            await F.v2.setupName({
+              name: "test.eth",
+              resolverAddress: F.ssResolver.address,
+            });
+            await F.ssResolver.write.setExtended([true]);
+            const newName = dnsDecodeName(
+              await F.dnsAliasResolver.read.rewriteNameWithContext([
+                dnsEncodeName(oldName),
+                stringToHex(context),
+              ]),
+            );
+            const kp: KnownProfile = {
+              name: newName,
+              addresses: [{ coinType: COIN_TYPE_ETH, value: testAddress }],
+              texts: [{ key: "url", value: testURL }],
+              datas: [{ key: "abc", value: testData }],
+            };
+            for (const res of makeResolutions(kp)) {
+              await F.ssResolver.write.setResponse([res.call, res.answer]);
+            }
+            await F.expectResolution(
+              { ...kp, name: oldName },
+              F.dnsAliasResolver.address,
+              true,
+            );
+          });
         }
       });
     }
