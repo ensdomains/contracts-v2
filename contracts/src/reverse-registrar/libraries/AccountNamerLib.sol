@@ -26,38 +26,35 @@ library AccountNamerLib {
     error UnauthorizedNamer(address namer);
 
     ////////////////////////////////////////////////////////////////////////
-    // Implementation
+    // Internal Functions
     ////////////////////////////////////////////////////////////////////////
 
     /// @dev Check if an address can be named.
+    ///      Checks that revert or return malformed data are treated as unauthorized.
     /// @param account The address to name.
     /// @param namer The address of the namer.
-    /// @return canName `true` if `namer` can name `addr`.
+    /// @return canName `true` if `namer` can name `account`.
     function isNamer(address account, address namer) internal view returns (bool canName) {
         canName = account == namer;
         if (!canName && account.code.length > 0) {
-            try Ownable(account).owner() returns (address owner) {
-                canName = owner == namer;
-            } catch {}
-            if (!canName) {
-                try IContractNamer(account).isContractNamer(namer) returns (bool can) {
-                    canName = can;
-                } catch {}
-            }
-            if (!canName) {
-                try IAccessControl(account).hasRole(ACCESS_CONTROL_ROLE_ADMIN, namer) returns (
-                    bool canAdmin
-                ) {
-                    canName = canAdmin;
-                    if (!canName) {
-                        try IAccessControl(account).hasRole(ACCESS_CONTROL_ROLE_NAMER, namer) returns (
-                            bool canNamer
-                        ) {
-                            canName = canNamer;
-                        } catch {}
-                    }
-                } catch {}
-            }
+            bytes32 yes = bytes32(uint256(1)); // abi-encoded `true`
+            canName =
+                _returnsWord(
+                    account,
+                    abi.encodeCall(Ownable.owner, ()),
+                    bytes32(uint256(uint160(namer)))
+                ) ||
+                _returnsWord(account, abi.encodeCall(IContractNamer.isContractNamer, (namer)), yes) ||
+                _returnsWord(
+                    account,
+                    abi.encodeCall(IAccessControl.hasRole, (ACCESS_CONTROL_ROLE_ADMIN, namer)),
+                    yes
+                ) ||
+                _returnsWord(
+                    account,
+                    abi.encodeCall(IAccessControl.hasRole, (ACCESS_CONTROL_ROLE_NAMER, namer)),
+                    yes
+                );
         }
     }
 
@@ -68,5 +65,25 @@ library AccountNamerLib {
         if (!isNamer(account, namer)) {
             revert UnauthorizedNamer(namer);
         }
+    }
+
+    ////////////////////////////////////////////////////////////////////////
+    // Private Functions
+    ////////////////////////////////////////////////////////////////////////
+
+    /// @dev Check if a call succeeds and returns the expected word.
+    ///      Unlike `try/catch`, which reverts if the return data cannot be decoded, this never reverts
+    ///      because of the response, eg. an empty `fallback()` succeeds without returning anything.
+    /// @param target The contract to call.
+    /// @param data The abi-encoded call.
+    /// @param expected The expected abi-encoded return value.
+    /// @return `true` if the expected word was returned.
+    function _returnsWord(address target, bytes memory data, bytes32 expected)
+        private
+        view
+        returns (bool)
+    {
+        (bool ok, bytes memory v) = target.staticcall(data);
+        return ok && v.length >= 32 && bytes32(v) == expected;
     }
 }
