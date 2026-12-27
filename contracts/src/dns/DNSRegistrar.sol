@@ -9,6 +9,7 @@ import {ENS} from "@ens/contracts/registry/ENS.sol";
 import {HexUtils} from "@ens/contracts/utils/HexUtils.sol";
 import {NameCoder} from "@ens/contracts/utils/NameCoder.sol";
 import {IVerifiableFactory} from "@ensdomains/verifiable-factory/IVerifiableFactory.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
 import {
     IEACGrantInitializable,
@@ -26,7 +27,37 @@ import {IDNSRegistrar} from "./interfaces/IDNSRegistrar.sol";
 import {LibDNSSEC} from "./libraries/LibDNSSEC.sol";
 
 /// @notice Register ENS names from authenticated DNS ownership records.
-contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
+contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
+    ////////////////////////////////////////////////////////////////////////
+    // Types
+    ////////////////////////////////////////////////////////////////////////
+
+    /// @dev Dependencies and initial settings for DNS registration.
+    struct ConstructorArgs {
+        /// @param ensRegistryV1 ENSv1 global registry.
+        ENS ensRegistryV1;
+        /// @param fallbackResolver ENSv2 fallback resolver.
+        address fallbackResolver;
+        /// @param rootRegistry ENSv2 root registry.
+        IPermissionedRegistry rootRegistry;
+        /// @param dnssecOracle DNSSEC oracle contract.
+        DNSSEC dnssecOracle;
+        /// @param oracleGatewayProvider The gateway provider for the DNSSEC oracle CCIP-Read queries.
+        IGatewayProvider oracleGatewayProvider;
+        /// @param verifiableFactory The shared factory for verifiable deployments.
+        IVerifiableFactory verifiableFactory;
+        /// @param contractNamer Delegated contract namer.
+        IContractNamer contractNamer;
+        /// @param suffixes Shared public suffix list.
+        PublicSuffixList suffixes;
+        /// @param implementation Implementation for new registries.
+        address implementation;
+        /// @param tokenOwner Safe that approves registry attachment.
+        address tokenOwner;
+        /// @param owner Contract owner.
+        address owner;
+    }
+
     ////////////////////////////////////////////////////////////////////////
     // Immutables
     ////////////////////////////////////////////////////////////////////////
@@ -46,6 +77,12 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
     /// @notice The shared factory for verifiable deployments.
     IVerifiableFactory public immutable VERIFIABLE_FACTORY;
 
+    /// @notice Implementation for new user registries.
+    address public immutable IMPLEMENTATION;
+
+    /// @notice Safe that holds public TLD tokens.
+    address public immutable TOKEN_OWNER;
+
     /// @notice Shared list of public suffixes.
     PublicSuffixList public immutable SUFFIXES;
 
@@ -53,15 +90,25 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
     // Storage
     ////////////////////////////////////////////////////////////////////////
 
+    /// @notice Resolver for imports with default settings.
+    address public defaultResolver;
+
     /// @notice Most recent signature time for each claimed domain.
     mapping(bytes name => uint32 inception) public inceptions;
 
     ////////////////////////////////////////////////////////////////////////
     // Errors
     ////////////////////////////////////////////////////////////////////////
+
+    /// @notice The name cannot be imported.
     /// @dev Error selector: `0xb0ef9c4c`
     error UnsupportedName(bytes name);
 
+    /// @notice No usable registry exists for the parent.
+    /// @dev Error selector: `0x11d07a47`
+    error MissingRegistry();
+
+    /// @notice A newer proof has already been accepted.
     /// @dev Error selector: `0x2dd6a7af`
     error StaleProof();
 
@@ -69,29 +116,20 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
     // Initialization
     ////////////////////////////////////////////////////////////////////////
 
-    /// @param ensRegistryV1 ENSv1 global registry.
-    /// @param fallbackResolver ENSv2 fallback resolver.
-    /// @param rootRegistry ENSv2 root registry.
-    /// @param dnssecOracle DNSSEC oracle contract.
-    /// @param oracleGatewayProvider The gateway provider for the DNSSEC oracle CCIP-Read queries.
-    /// @param verifiableFactory The shared factory for verifiable deployments.
-    /// @param contractNamer Delegated contract namer.
-    constructor(
-        ENS ensRegistryV1,
-        address fallbackResolver,
-        IPermissionedRegistry rootRegistry,
-        DNSSEC dnssecOracle,
-        IGatewayProvider oracleGatewayProvider,
-        IVerifiableFactory verifiableFactory,
-        IContractNamer contractNamer
-    )
-        DelegatedContractNamer(contractNamer)
+    /// @param args Dependencies and initial settings.
+    constructor(ConstructorArgs memory args)
+        Ownable(args.owner)
+        DelegatedContractNamer(args.contractNamer)
     {
-        ENS_REGISTRY_V1 = ensRegistryV1;
-        ROOT_REGISTRY = rootRegistry;
-        DNSSEC_ORACLE = dnssecOracle;
-        ORACLE_GATEWAY_PROVIDER = oracleGatewayProvider;
-        VERIFIABLE_FACTORY = verifiableFactory;
+        SUFFIXES = args.suffixes;
+        IMPLEMENTATION = args.implementation;
+        TOKEN_OWNER = args.tokenOwner;
+        defaultResolver = args.fallbackResolver;
+        ENS_REGISTRY_V1 = args.ensRegistryV1;
+        ROOT_REGISTRY = args.rootRegistry;
+        DNSSEC_ORACLE = args.dnssecOracle;
+        ORACLE_GATEWAY_PROVIDER = args.oracleGatewayProvider;
+        VERIFIABLE_FACTORY = args.verifiableFactory;
     }
 
     ////////////////////////////////////////////////////////////////////////
@@ -112,8 +150,8 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
             revert UnsupportedName(name);
         }
         (bytes memory data, uint32 inception) = DNSSEC_ORACLE.verifyRRSet(rrs);
-        address owner = _parseOwner(name, data);
-        if (owner == address(0)) {
+        address account = _parseOwner(name, data);
+        if (account == address(0)) {
             revert InvalidOwner();
         }
         if (!RRUtils.serialNumberGte(inception, inceptions[name])) {
@@ -128,7 +166,7 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
         }
         tokenId = parentRegistry.register(
             label,
-            owner,
+            account,
             subregistry,
             resolver,
             EACBaseRolesLib.ALL_ROLES,
@@ -136,7 +174,7 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
         );
     }
 
-    /// @notice Check for a listed suffix.
+    /// @notice Check whether the suffix allows a claim.
     /// @param name DNS-encoded name to check.
     /// @return True if the name has a listed suffix.
     function isClaimable(bytes calldata name) public view returns (bool) {
@@ -147,7 +185,7 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
     // Internal Functions
     ////////////////////////////////////////////////////////////////////////
 
-    /// @dev Walk from the root and register each parent.
+    /// @dev Walk from the root and attach a missing registry only to a Safe-held TLD.
     function _claim(bytes calldata name, uint256 offset)
         internal
         returns (IPermissionedRegistry parentRegistry, bytes32 node)
@@ -160,23 +198,23 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
         node = NameCoder.namehash(node, keccak256(bytes(label)));
         IRegistry child = parentRegistry.getSubregistry(label);
         if (address(child) == address(0)) {
+            if (parentRegistry != ROOT_REGISTRY || parentRegistry.findOwner(label) != TOKEN_OWNER) {
+                revert MissingRegistry();
+            }
             uint256 salt = uint256(keccak256(abi.encode("TemporaryRegistry", node)));
             Grant[] memory grants = new Grant[](1);
             grants[0] = Grant(address(this), EACBaseRolesLib.ALL_ROLES);
             address proxy =
                 VERIFIABLE_FACTORY.deployProxy(
-                    address(0),
+                    IMPLEMENTATION,
                     salt,
                     abi.encodeCall(IEACGrantInitializable.initialize, (grants))
                 );
             IPermissionedRegistry(proxy).setParent(parentRegistry, label);
             child = IRegistry(proxy);
-        } else {
-            VERIFIABLE_FACTORY.verifyContract(address(child)); // do we need this?
-            // do we check if its a member of a impl set?
-            // require(IPermissionedRegistry(address(child)).hasRootRoles(EACBaseRolesLib.ALL_ROLES, address(this)));
+            parentRegistry.setSubregistry(LibLabel.id(label), child);
         }
-        parentRegistry.register(label, address(0), child, address(0), 0, type(uint64).max);
+        _validate(parentRegistry, label, child);
         parentRegistry = IPermissionedRegistry(address(child));
     }
 
@@ -190,11 +228,7 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
     }
 
     /// @dev Read the owner address from a matching TXT record.
-    function _parseOwner(bytes memory name, bytes memory data)
-        internal
-        pure
-        returns (address owner)
-    {
+    function _parseOwner(bytes memory name, bytes memory data) internal pure returns (address) {
         bytes memory txtName = NameCoder.addLabel(name, "_ens");
         for (
             RRUtils.RRIterator memory iter = RRUtils.iterateRRs(data, 0);
@@ -210,6 +244,22 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
                     }
                 }
             }
+        }
+    }
+
+    ////////////////////////////////////////////////////////////////////////
+    // Private Functions
+    ////////////////////////////////////////////////////////////////////////
+
+    /// @dev Check the registry address, parent and label.
+    function _validate(IRegistry parent, string memory label, IRegistry child) private view {
+        if (address(child).code.length == 0 || child == ROOT_REGISTRY)
+            revert MissingRegistry();
+        try child.getParent() returns (IRegistry back, string memory bound) {
+            if (back != parent || LibLabel.id(bound) != LibLabel.id(label))
+                revert MissingRegistry();
+        } catch {
+            revert MissingRegistry();
         }
     }
 }
