@@ -8,6 +8,13 @@ import {IRegistry} from "../../registry/interfaces/IRegistry.sol";
 
 /// @dev Interface selector: `0xd3baf1a4`
 interface IDNSRegistrar {
+    /// @notice Import the DNS owner and return the parent registry and token ID.
+    /// @param name DNS-encoded name to import.
+    /// @param subregistry Registry to attach to the imported name.
+    /// @param resolver Resolver to use for a new entry.
+    /// @param rrs DNSSEC proof of the owner record.
+    /// @return parentRegistry Registry that contains the name.
+    /// @return tokenId Token for the name.
     function claim(
         bytes calldata name,
         IRegistry subregistry,

@@ -25,17 +25,8 @@ import {LibLabel} from "../utils/LibLabel.sol";
 import {IDNSRegistrar} from "./interfaces/IDNSRegistrar.sol";
 import {LibDNSSEC} from "./libraries/LibDNSSEC.sol";
 
+/// @notice Register ENS names from authenticated DNS ownership records.
 contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
-    ////////////////////////////////////////////////////////////////////////
-    // Errors
-    /// /////////////////////////////////////////////////////////////////////
-    /// @dev Error selector: `0xb0ef9c4c`
-
-    error UnsupportedName(bytes name);
-
-    /// @dev Error selector: `0x2dd6a7af`
-    error StaleProof();
-
     ////////////////////////////////////////////////////////////////////////
     // Immutables
     ////////////////////////////////////////////////////////////////////////
@@ -55,14 +46,24 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
     /// @notice The shared factory for verifiable deployments.
     IVerifiableFactory public immutable VERIFIABLE_FACTORY;
 
+    /// @notice Shared list of public suffixes.
     PublicSuffixList public immutable SUFFIXES;
 
     ////////////////////////////////////////////////////////////////////////
     // Storage
     ////////////////////////////////////////////////////////////////////////
 
-    // Mapping of the most recent signatures seen for each claimed domain.
+    /// @notice Most recent signature time for each claimed domain.
     mapping(bytes name => uint32 inception) public inceptions;
+
+    ////////////////////////////////////////////////////////////////////////
+    // Errors
+    ////////////////////////////////////////////////////////////////////////
+    /// @dev Error selector: `0xb0ef9c4c`
+    error UnsupportedName(bytes name);
+
+    /// @dev Error selector: `0x2dd6a7af`
+    error StaleProof();
 
     ////////////////////////////////////////////////////////////////////////
     // Initialization
@@ -135,6 +136,9 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
         );
     }
 
+    /// @notice Check for a listed suffix.
+    /// @param name DNS-encoded name to check.
+    /// @return True if the name has a listed suffix.
     function isClaimable(bytes calldata name) public view returns (bool) {
         return _findSuffix(name, 0) < name.length;
     }
@@ -143,6 +147,7 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
     // Internal Functions
     ////////////////////////////////////////////////////////////////////////
 
+    /// @dev Walk from the root and register each parent.
     function _claim(bytes calldata name, uint256 offset)
         internal
         returns (IPermissionedRegistry parentRegistry, bytes32 node)
@@ -175,6 +180,7 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
         parentRegistry = IPermissionedRegistry(address(child));
     }
 
+    /// @dev Find the first public suffix or return the name length.
     function _findSuffix(bytes calldata name, uint256 offset) internal view returns (uint256) {
         if (SUFFIXES.isPublicSuffix(name[offset:])) {
             return offset;
@@ -183,6 +189,7 @@ contract DNSRegistrar is DelegatedContractNamer, IDNSRegistrar {
         return size == 0 ? name.length : _findSuffix(name, next);
     }
 
+    /// @dev Read the owner address from a matching TXT record.
     function _parseOwner(bytes memory name, bytes memory data)
         internal
         pure

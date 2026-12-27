@@ -4,7 +4,18 @@ pragma solidity >=0.8.13;
 import {RRUtils} from "@ens/contracts/dnssec-oracle/RRUtils.sol";
 import {BytesUtils} from "@ens/contracts/utils/BytesUtils.sol";
 
+/// @dev Identify and decode DNS TXT records.
 library LibDNSSEC {
+    ////////////////////////////////////////////////////////////////////////
+    // Constants
+    ////////////////////////////////////////////////////////////////////////
+
+    /// @dev DNS resource-record class for the Internet (`IN`), as defined in RFC 1035 section 3.2.4.
+    uint16 internal constant CLASS_INET = 1;
+
+    /// @dev DNS resource-record type for TXT records, as defined in RFC 1035 section 3.3.14.
+    uint16 internal constant QTYPE_TXT = 16;
+
     ////////////////////////////////////////////////////////////////////////
     // Errors
     ////////////////////////////////////////////////////////////////////////
@@ -12,16 +23,6 @@ library LibDNSSEC {
     /// @notice Some raw TXT data was incorrectly encoded.
     /// @dev Error selector: `0xf4ba19b7`
     error InvalidTXT();
-
-    ////////////////////////////////////////////////////////////////////////
-    // Constants
-    ////////////////////////////////////////////////////////////////////////
-
-    /// @dev DNS resource-record class for the Internet (`IN`), as defined in RFC 1035 section 3.2.4.
-    uint16 constant CLASS_INET = 1;
-
-    /// @dev DNS resource-record type for TXT records, as defined in RFC 1035 section 3.3.14.
-    uint16 constant QTYPE_TXT = 16;
 
     ////////////////////////////////////////////////////////////////////////
     // Implementation
