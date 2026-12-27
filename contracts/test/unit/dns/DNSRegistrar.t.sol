@@ -103,4 +103,26 @@ contract DNSRegistrarTest is V2Fixture {
         rootRegistry.setSubregistry(id, none);
         registrar.claim(name, none, resolver, proof);
     }
+
+    function test_suffixBoundary() external {
+        bytes[] memory invalid = new bytes[](6);
+        invalid[0] = NameCoder.encode("co");
+        invalid[1] = NameCoder.encode("a.alice.co");
+        invalid[2] = NameCoder.encode("alice.unknown");
+        invalid[3] = NameCoder.encode("alice.eth");
+        invalid[4] = NameCoder.encode("alice.reverse");
+        invalid[5] = NameCoder.encode("public.co");
+        bytes[] memory extra = new bytes[](1);
+        extra[0] = invalid[5];
+        suffixes.addPublicSuffixes(extra);
+        for (uint256 i; i < invalid.length; ++i) {
+            assertFalse(registrar.isClaimable(invalid[i]));
+            vm.expectRevert(
+                abi.encodeWithSelector(DNSRegistrar.UnsupportedName.selector, invalid[i])
+            );
+            registrar.claim(invalid[i], none, resolver, proof);
+        }
+        assertTrue(registrar.isClaimable(name));
+        registrar.claim(name, none, resolver, proof);
+    }
 }

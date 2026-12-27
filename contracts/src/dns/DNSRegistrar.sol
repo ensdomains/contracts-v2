@@ -176,9 +176,12 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
 
     /// @notice Check whether the suffix allows a claim.
     /// @param name DNS-encoded name to check.
-    /// @return True if the name has a listed suffix.
+    /// @return True for a non-suffix name directly below a listed suffix.
     function isClaimable(bytes calldata name) public view returns (bool) {
-        return _findSuffix(name, 0) < name.length;
+        (uint8 size, uint256 offset) = NameCoder.nextLabel(name, 0);
+        if (size == 0 || name[offset] == 0 || SUFFIXES.isPublicSuffix(name))
+            return false;
+        return SUFFIXES.isPublicSuffix(name[offset:]);
     }
 
     ////////////////////////////////////////////////////////////////////////
@@ -218,17 +221,12 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
         parentRegistry = IPermissionedRegistry(address(child));
     }
 
-    /// @dev Find the first public suffix or return the name length.
-    function _findSuffix(bytes calldata name, uint256 offset) internal view returns (uint256) {
-        if (SUFFIXES.isPublicSuffix(name[offset:])) {
-            return offset;
-        }
-        (uint8 size, uint256 next) = NameCoder.nextLabel(name, offset);
-        return size == 0 ? name.length : _findSuffix(name, next);
-    }
-
     /// @dev Read the owner address from a matching TXT record.
-    function _parseOwner(bytes memory name, bytes memory data) internal pure returns (address) {
+    function _parseOwner(bytes memory name, bytes memory data)
+        internal
+        pure
+        returns (address account)
+    {
         bytes memory txtName = NameCoder.addLabel(name, "_ens");
         for (
             RRUtils.RRIterator memory iter = RRUtils.iterateRRs(data, 0);
