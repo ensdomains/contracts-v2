@@ -3988,6 +3988,10 @@ const EXPECTED_ROOT_ROLES: Record<
       deployment: "TemporaryDNSRegistrar",
       roles: DEPLOYMENT_ROLES.TEMPORARY_DNS_REGISTRAR_ROOT,
     },
+    {
+      deployment: "DNSRegistrarV2",
+      roles: DEPLOYMENT_ROLES.DNS_REGISTRAR_ROOT,
+    },
     // The handover gives the owner every safe root role with its admin role.
     {
       deployment: "@owner",

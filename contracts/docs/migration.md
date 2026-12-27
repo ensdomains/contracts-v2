@@ -1002,6 +1002,23 @@ The phases run in this order:
    resolution to v2 and ends the deployment. It waits on the Safe's signers, so it comes after the
    handover instead of holding it up; nothing before it depends on it.
 
+### Switch the DNS registrar
+
+The DNSRegistrarV2 deployment uses the current UserRegistryImpl and VerifiableFactory.
+It uses the v1 registrar for previous signature times.
+The script grants the two root roles if the deployer has the required admin roles.
+Before the switch, the role audit expects both TemporaryDNSRegistrar and DNSRegistrarV2
+to hold REGISTRAR and REGISTER_RESERVED on RootRegistry.
+On mainnet, include the following calls in the DAO proposal.
+
+1. Grant DNSRegistrar the missing REGISTRAR and REGISTER_RESERVED roles on RootRegistry.
+2. Use the token Safe to call RootRegistry.setApprovalForAll for DNSRegistrar with true.
+3. Use the same Safe to set the approval for TemporaryDNSRegistrar to false.
+4. Revoke both root roles from TemporaryDNSRegistrar.
+
+Check both grants and approvals before imports. A separate DAO call to setTLDOracle
+enables future handovers. Imports work before that call.
+
 ## ENSv1 test fixture corpus
 
 An optional corpus of ENSv1 names, registered so the migration phases run against realistic v1 state

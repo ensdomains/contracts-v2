@@ -26,6 +26,7 @@ const AUDITED_DEPLOYMENTS = [
   "UnlockedMigrationController",
   "LockedMigrationController",
   "TemporaryDNSRegistrar",
+  "DNSRegistrarV2",
 ] as const;
 
 const SUFFIX_LIST_ABI = parseAbi([
