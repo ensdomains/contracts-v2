@@ -16,6 +16,7 @@ import {
     IRegistry,
     IPermissionedRegistry
 } from "~src/dns/DNSRegistrar.sol";
+import {PermissionedRegistry} from "~src/registry/PermissionedRegistry.sol";
 import {UserRegistry, IAddressSet, IRegistryURIRenderer} from "~src/registry/UserRegistry.sol";
 import {RegistryRolesLib as Roles} from "~src/registry/libraries/RegistryRolesLib.sol";
 import {EACBaseRolesLib} from "~src/access-control/libraries/EACBaseRolesLib.sol";
@@ -215,6 +216,7 @@ contract DNSRegistrarTest is V2Fixture {
             Roles.ROLE_CAN_NAME;
         dao |= (dao | Roles.ROLE_UNREGISTER) << 128;
         assertEq(child.roles(0, address(this)), dao);
+        worker |= dao & (type(uint256).max << 128);
         assertEq(child.roles(0, address(registrar)), worker);
         assertEq(child.roleCount(0), dao + worker);
         assertEq(
@@ -225,6 +227,58 @@ contract DNSRegistrarTest is V2Fixture {
             Roles.ROLE_SET_SUBREGISTRY_ADMIN |
             Roles.ROLE_CAN_TRANSFER_ADMIN
         );
+    }
+
+    function test_makeRegistryOutsideSafe() external {
+        uint256 token = rootRegistry.getTokenId(uint256(keccak256("co")));
+        vm.prank(safe);
+        rootRegistry.unsafeTransfer(alice, token, "");
+        vm.expectRevert(DNSRegistrar.NotSafe.selector);
+        registrar.makeRegistry("co");
+    }
+
+    function test_oracle() external {
+        assertEq(registrar.tldOracle(), address(0));
+
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        vm.prank(alice);
+        registrar.setTLDOracle(oracle);
+        registrar.setTLDOracle(oracle);
+        vm.expectRevert(DNSRegistrar.MissingRegistry.selector);
+        vm.prank(oracle);
+        registrar.handoverTLD("co");
+        vm.prank(alice);
+        IPermissionedRegistry child = registrar.makeRegistry("co");
+        vm.expectRevert(DNSRegistrar.RegistryExists.selector);
+        vm.prank(alice);
+        registrar.makeRegistry("co");
+        registrar.setTLDOracle(alice);
+        vm.expectRevert(DNSRegistrar.OnlyTLDOracle.selector);
+        vm.prank(oracle);
+        registrar.handoverTLD("co");
+        vm.prank(alice);
+        registrar.handoverTLD("co");
+        assertEq(
+            child.roles(0, address(registrar)),
+            Roles.ROLE_REGISTRAR | Roles.ROLE_REGISTER_RESERVED | Roles.ROLE_UNREGISTER
+        );
+        assertEq(child.roles(0, alice), child.roles(0, address(this)) & (type(uint256).max << 128));
+    }
+
+    function test_restoreLink() external {
+        uint256 id = uint256(keccak256("co"));
+        IPermissionedRegistry child = registrar.makeRegistry("co");
+        assertEq(address(registrar.registry(id)), address(child));
+        vm.prank(safe);
+        rootRegistry.setSubregistry(id, none);
+        registrar.syncTLD("co");
+        assertEq(address(rootRegistry.getSubregistry("co")), address(child));
+        uint256 token = rootRegistry.getTokenId(id);
+        vm.prank(safe);
+        rootRegistry.unsafeTransfer(alice, token, "");
+        registrar.setDefaultResolver(safe);
+        registrar.syncTLD("co");
+        assertEq(rootRegistry.getResolver("co"), resolver);
     }
 
     function test_sync() external {
@@ -500,5 +554,97 @@ contract DNSRegistrarTest is V2Fixture {
         );
         _answer(alice, 1);
         registrar.claim(name, none, resolver, proof);
+    }
+
+    function test_listedSuffix() external {
+        bytes[] memory extra = new bytes[](1);
+        extra[0] = NameCoder.encode("team.eth");
+        suffixes.addPublicSuffixes(extra);
+        assertTrue(registrar.isClaimable(NameCoder.encode("alice.team.eth")));
+        assertFalse(registrar.isClaimable(extra[0]));
+        // A TLD call encodes its argument as one label.
+        _unlisted("team.eth");
+        _unlisted("eth");
+        extra[0] = NameCoder.encode("reverse");
+        suffixes.addPublicSuffixes(extra);
+        assertTrue(registrar.isClaimable(NameCoder.encode("alice.reverse")));
+        rootRegistry.grantRootRoles(Roles.ROLE_REGISTRAR, address(registrar));
+        registrar.syncTLD("reverse");
+        assertEq(rootRegistry.findOwner("reverse"), safe);
+        IPermissionedRegistry child = registrar.makeRegistry("reverse");
+        assertEq(address(rootRegistry.getSubregistry("reverse")), address(child));
+    }
+
+    function _unlisted(string memory label) internal {
+        bytes memory err = abi.encodeWithSelector(DNSRegistrar.TLDNotPublic.selector, label);
+        vm.expectRevert(err);
+        registrar.makeRegistry(label);
+        vm.expectRevert(err);
+        registrar.syncTLD(label);
+    }
+
+    function test_disableOracle() external {
+        registrar.setTLDOracle(address(registrar));
+        assertEq(registrar.tldOracle(), address(registrar));
+        registrar.setTLDOracle(address(this));
+        assertEq(registrar.tldOracle(), address(this));
+        registrar.setTLDOracle(oracle);
+        IPermissionedRegistry first = registrar.makeRegistry("co");
+        vm.prank(oracle);
+        registrar.handoverTLD("co");
+        uint256 rights = first.roles(0, oracle);
+        assertNotEq(rights, 0);
+        rootRegistry.grantRootRoles(Roles.ROLE_REGISTRAR, address(registrar));
+        registrar.syncTLD("other");
+        IPermissionedRegistry second = registrar.makeRegistry("other");
+        registrar.setTLDOracle(address(0));
+        assertEq(registrar.tldOracle(), address(0));
+        vm.expectRevert(DNSRegistrar.OnlyTLDOracle.selector);
+        vm.prank(oracle);
+        registrar.handoverTLD("other");
+        assertEq(first.roles(0, oracle), rights);
+        assertEq(second.roles(0, oracle), 0);
+        registrar.setTLDOracle(oracle);
+        vm.prank(oracle);
+        registrar.handoverTLD("other");
+        assertEq(second.roles(0, oracle), rights);
+        assertEq(first.roles(0, oracle), rights);
+    }
+
+    function _replaceRegistry() internal returns (PermissionedRegistry child) {
+        IPermissionedRegistry original = registrar.makeRegistry("co");
+        child = new PermissionedRegistry(labelStore, address(this), EACBaseRolesLib.ALL_ROLES);
+        assertNotEq(address(child), address(original));
+        child.setParent(rootRegistry, "co");
+        child.grantRootRoles(original.roles(0, address(registrar)), address(registrar));
+        vm.prank(safe);
+        rootRegistry.setSubregistry(uint256(keccak256("co")), child);
+    }
+
+    function _restoreRegistry(PermissionedRegistry child) internal {
+        uint256 id = uint256(keccak256("co"));
+        vm.prank(safe);
+        rootRegistry.setSubregistry(id, none);
+        registrar.syncTLD("co");
+        assertEq(address(rootRegistry.getSubregistry("co")), address(child));
+        assertEq(address(registrar.registry(id)), address(child));
+    }
+
+    function test_restoreImport() external {
+        PermissionedRegistry child = _replaceRegistry();
+        registrar.claim(name, none, resolver, proof);
+        _restoreRegistry(child);
+        assertEq(child.findOwner("alice"), alice);
+    }
+
+    function test_restoreReservation() external {
+        PermissionedRegistry child = _replaceRegistry();
+        bytes memory callData = abi.encodeCall(ENS.owner, (NameCoder.namehash(name, 0)));
+        vm.mockCall(address(0x101), callData, abi.encode(alice));
+        registrar.reserve(name);
+        _restoreRegistry(child);
+        uint256 id = uint256(keccak256("alice"));
+        assertEq(uint8(child.getStatus(id)), uint8(IPermissionedRegistry.Status.RESERVED));
+        assertEq(child.getOwner(id), address(0));
     }
 }

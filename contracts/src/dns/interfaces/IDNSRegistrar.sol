@@ -6,7 +6,7 @@ import {DNSSEC} from "@ens/contracts/dnssec-oracle/DNSSEC.sol";
 import {IPermissionedRegistry} from "../../registry/interfaces/IPermissionedRegistry.sol";
 import {IRegistry} from "../../registry/interfaces/IRegistry.sol";
 
-/// @dev Interface selector: `0xe2c7b447`
+/// @dev Interface selector: `0x09f612b9`
 interface IDNSRegistrar {
     /// @notice Set the default resolver for imports and TLD synchronization.
     /// @param resolver Resolver for default imports and synchronized TLDs.
@@ -15,6 +15,19 @@ interface IDNSRegistrar {
     /// @notice Reserve a name with an ENSv1 owner under a Safe-held TLD.
     /// @param name DNS-encoded name to reserve.
     function reserve(bytes calldata name) external;
+
+    /// @notice Select the Oracle for future TLD handovers. Set zero to disable them.
+    /// @param oracle Account authorized to request handovers.
+    function setTLDOracle(address oracle) external;
+
+    /// @notice Transfer registry administration to the current TLD Oracle.
+    /// @param label TLD label of the attached registry.
+    function handoverTLD(string calldata label) external;
+
+    /// @notice Create a registry for a Safe-held TLD before the first import or reservation.
+    /// @param label TLD label for the new registry.
+    /// @return The new registry.
+    function makeRegistry(string calldata label) external returns (IPermissionedRegistry);
 
     /// @notice Enable a public TLD and update its resolver.
     /// @param label TLD label to synchronize.

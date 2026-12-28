@@ -89,8 +89,8 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     uint256 private constant WORKER =
         Roles.ROLE_REGISTRAR | Roles.ROLE_REGISTER_RESERVED | Roles.ROLE_UNREGISTER;
 
-    /// @dev Allow the registrar to set the parent once and revoke both rights.
-    uint256 private constant TEMP = Roles.ROLE_SET_PARENT | Roles.ROLE_SET_PARENT_ADMIN;
+    /// @dev Allow the registrar to revoke the parent right after setup.
+    uint256 private constant TEMP = Roles.ROLE_SET_PARENT;
 
     /// @dev Rights for a DNS owner on an imported name.
     uint256 private constant OWNER_ROLES =
@@ -134,6 +134,12 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @notice Resolver for imports with default settings.
     address public defaultResolver;
 
+    /// @notice Oracle authorized to take registry administration.
+    address public tldOracle;
+
+    /// @notice Last registry created or validated for each TLD labelhash.
+    mapping(uint256 id => IRegistry child) public registry;
+
     /// @dev Last local owner proof for each imported name.
     mapping(bytes32 node => uint32 inception) private _times;
 
@@ -159,6 +165,14 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @notice The name has no ENSv1 owner.
     /// @dev Error selector: `0x48d8b1cf`
     error NoV1Owner();
+
+    /// @notice Only the current Oracle can take registry administration.
+    /// @dev Error selector: `0x5b2be842`
+    error OnlyTLDOracle();
+
+    /// @notice The TLD already has a stored or attached registry.
+    /// @dev Error selector: `0xfb6a64b3`
+    error RegistryExists();
 
     /// @notice Only the DNS owner can select custom settings.
     /// @dev Error selector: `0xe03f6024`
@@ -222,7 +236,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
             revert PermissionDenied(msg.sender, account);
         }
         (string memory label, uint256 offset) = NameCoder.extractLabel(name, 0);
-        (parentRegistry, ) = _claim(name, offset, false);
+        parentRegistry = _claim(name, offset, false);
         address current = parentRegistry.findOwner(label);
         _accept(NameCoder.namehash(name, 0), inception, current, account);
         if (current == account) {
@@ -246,7 +260,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
         if (!isClaimable(name))
             revert UnsupportedName(name);
         (string memory label, uint256 offset) = NameCoder.extractLabel(name, 0);
-        (IPermissionedRegistry parent, ) = _claim(name, offset, true);
+        IPermissionedRegistry parent = _claim(name, offset, true);
         if (ENS_REGISTRY_V1.owner(NameCoder.namehash(name, 0)) == address(0))
             revert NoV1Owner();
         parent.register(
@@ -265,6 +279,23 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     }
 
     /// @inheritdoc IDNSRegistrar
+    function setTLDOracle(address oracle) external onlyOwner {
+        tldOracle = oracle;
+    }
+
+    /// @inheritdoc IDNSRegistrar
+    function handoverTLD(string calldata label) external {
+        if (msg.sender != tldOracle)
+            revert OnlyTLDOracle();
+        IPermissionedRegistry child =
+            IPermissionedRegistry(address(ROOT_REGISTRY.getSubregistry(label)));
+        _validate(ROOT_REGISTRY, label, child);
+        registry[LibLabel.id(label)] = child;
+        child.grantRootRoles(ADMIN, msg.sender);
+        child.revokeRootRoles(ADMIN, address(this));
+    }
+
+    /// @inheritdoc IDNSRegistrar
     function syncTLDs(string[] calldata labels) external {
         for (uint256 i; i < labels.length; ++i) {
             syncTLD(labels[i]);
@@ -272,14 +303,51 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     }
 
     /// @inheritdoc IDNSRegistrar
+    function makeRegistry(string memory label) public returns (IPermissionedRegistry child) {
+        uint256 id = _checkTLD(label);
+        if (ROOT_REGISTRY.findOwner(label) != TOKEN_OWNER)
+            revert NotSafe();
+        if (
+            address(registry[id]) != address(0) ||
+            address(ROOT_REGISTRY.getSubregistry(label)) != address(0)
+        ) {
+            revert RegistryExists();
+        }
+        bytes32 node = NameCoder.namehash(bytes32(0), bytes32(id));
+        uint256 salt = uint256(keccak256(abi.encode("TemporaryRegistry", node)));
+        Grant[] memory grants = new Grant[](2);
+        grants[0] = Grant(owner(), DAO_ROLES | ADMIN);
+        grants[1] = Grant(address(this), WORKER | ADMIN | TEMP);
+        address proxy =
+            VERIFIABLE_FACTORY.deployProxy(
+                IMPLEMENTATION,
+                salt,
+                abi.encodeCall(IEACGrantInitializable.initialize, (grants))
+            );
+        child = IPermissionedRegistry(proxy);
+        child.setParent(ROOT_REGISTRY, label);
+        child.revokeRootRoles(TEMP, address(this));
+        ROOT_REGISTRY.setSubregistry(id, child);
+        registry[id] = child;
+    }
+
+    /// @inheritdoc IDNSRegistrar
     function syncTLD(string calldata label) public {
-        uint256 id = LibLabel.id(label);
-        if (!SUFFIXES.isPublicSuffix(NameCoder.addLabel(hex"00", label)))
-            revert TLDNotPublic(label);
+        uint256 id = _checkTLD(label);
         IRegistry child = ROOT_REGISTRY.getSubregistry(label);
-        if (address(child) != address(0))
+        bool attached = address(child) != address(0);
+        if (!attached)
+            child = registry[id];
+        if (address(child) != address(0)) {
             _validate(ROOT_REGISTRY, label, child);
+            if (attached)
+                registry[id] = child;
+        }
         if (ROOT_REGISTRY.getStatus(id) == IPermissionedRegistry.Status.REGISTERED) {
+            if (ROOT_REGISTRY.findOwner(label) != TOKEN_OWNER)
+                return;
+            if (!attached && address(child) != address(0))
+                ROOT_REGISTRY.setSubregistry(id, child);
             if (ROOT_REGISTRY.getResolver(label) != defaultResolver) {
                 ROOT_REGISTRY.setResolver(id, defaultResolver);
             }
@@ -318,43 +386,29 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @dev Walk from the root and attach a missing registry only to a Safe-held TLD.
     function _claim(bytes calldata name, uint256 offset, bool reserving)
         internal
-        returns (IPermissionedRegistry parentRegistry, bytes32 node)
+        returns (IPermissionedRegistry)
     {
         (string memory label, uint256 next) = NameCoder.extractLabel(name, offset);
-        if (bytes(label).length == 0) {
-            return (ROOT_REGISTRY, bytes32(0));
-        }
-        (parentRegistry, node) = _claim(name, next, reserving);
-        if (
-            reserving &&
-            parentRegistry == ROOT_REGISTRY &&
-            parentRegistry.findOwner(label) != TOKEN_OWNER
-        ) {
-            revert NotSafe();
-        }
-        node = NameCoder.namehash(node, keccak256(bytes(label)));
-        IRegistry child = parentRegistry.getSubregistry(label);
-        if (address(child) == address(0)) {
-            if (parentRegistry != ROOT_REGISTRY || parentRegistry.findOwner(label) != TOKEN_OWNER) {
-                revert MissingRegistry();
+        if (bytes(label).length == 0)
+            return ROOT_REGISTRY;
+        IPermissionedRegistry parent = _claim(name, next, reserving);
+        IRegistry child = parent.getSubregistry(label);
+        if (parent == ROOT_REGISTRY) {
+            bool held = parent.findOwner(label) == TOKEN_OWNER;
+            if (reserving && !held)
+                revert NotSafe();
+            if (
+                held &&
+                address(child) == address(0) &&
+                address(registry[LibLabel.id(label)]) == address(0)
+            ) {
+                return makeRegistry(label);
             }
-            uint256 salt = uint256(keccak256(abi.encode("TemporaryRegistry", node)));
-            Grant[] memory grants = new Grant[](2);
-            grants[0] = Grant(owner(), DAO_ROLES | ADMIN);
-            grants[1] = Grant(address(this), WORKER | TEMP);
-            address proxy =
-                VERIFIABLE_FACTORY.deployProxy(
-                    IMPLEMENTATION,
-                    salt,
-                    abi.encodeCall(IEACGrantInitializable.initialize, (grants))
-                );
-            IPermissionedRegistry(proxy).setParent(parentRegistry, label);
-            IPermissionedRegistry(proxy).revokeRootRoles(TEMP, address(this));
-            child = IRegistry(proxy);
-            parentRegistry.setSubregistry(LibLabel.id(label), child);
         }
-        _validate(parentRegistry, label, child);
-        parentRegistry = IPermissionedRegistry(address(child));
+        _validate(parent, label, child);
+        if (parent == ROOT_REGISTRY)
+            registry[LibLabel.id(label)] = child;
+        return IPermissionedRegistry(address(child));
     }
 
     ////////////////////////////////////////////////////////////////////////
@@ -409,6 +463,13 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
         }
         last.inception = s.inception;
         last.digest = digest;
+    }
+
+    /// @dev Restrict creation and synchronization to public TLDs.
+    function _checkTLD(string memory label) private view returns (uint256 id) {
+        id = LibLabel.id(label);
+        if (!SUFFIXES.isPublicSuffix(NameCoder.addLabel(hex"00", label)))
+            revert TLDNotPublic(label);
     }
 
     /// @dev Check the registry address, parent and label.
