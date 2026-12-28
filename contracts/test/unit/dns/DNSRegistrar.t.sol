@@ -155,6 +155,18 @@ contract DNSRegistrarTest is V2Fixture {
         registrar.claim(name, none, resolver, proof);
     }
 
+    function test_settings() external {
+        vm.expectRevert(
+            abi.encodeWithSelector(DNSRegistrar.PermissionDenied.selector, address(this), alice)
+        );
+        registrar.claim(name, none, safe, proof);
+        vm.prank(alice);
+        (IPermissionedRegistry child, uint256 id) = registrar.claim(name, none, safe, proof);
+        (, uint256 again) = registrar.claim(name, none, resolver, proof);
+        assertEq(id, again);
+        assertEq(child.getResolver("alice"), safe);
+    }
+
     function _chain(address account, uint32[3] memory ages) internal {
         RRUtils.SignedSet[] memory sets = new RRUtils.SignedSet[](3);
         sets[0].typeCovered = RRUtils.DNSTYPE_DS;

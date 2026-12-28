@@ -120,6 +120,10 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @dev Error selector: `0xb0ef9c4c`
     error UnsupportedName(bytes name);
 
+    /// @notice Only the DNS owner can select custom settings.
+    /// @dev Error selector: `0xe03f6024`
+    error PermissionDenied(address caller, address owner);
+
     /// @notice No usable registry exists for the parent.
     /// @dev Error selector: `0x11d07a47`
     error MissingRegistry();
@@ -171,10 +175,19 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
             revert UnsupportedName(name);
         }
         (address account, uint32 inception) = _verify(name, rrs);
+        if (
+            msg.sender != account &&
+            (address(subregistry) != address(0) || resolver != defaultResolver)
+        ) {
+            revert PermissionDenied(msg.sender, account);
+        }
         (string memory label, uint256 offset) = NameCoder.extractLabel(name, 0);
         (parentRegistry, ) = _claim(name, offset);
         address current = parentRegistry.findOwner(label);
         _accept(NameCoder.namehash(name, 0), inception, current, account);
+        if (current == account) {
+            return (parentRegistry, parentRegistry.getTokenId(LibLabel.id(label)));
+        }
         if (current != address(0)) {
             parentRegistry.unregister(LibLabel.id(label));
         }
