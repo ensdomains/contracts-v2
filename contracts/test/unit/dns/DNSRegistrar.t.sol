@@ -191,6 +191,23 @@ contract DNSRegistrarTest is V2Fixture {
         );
     }
 
+    function test_sync() external {
+        (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+        rootRegistry.grantRootRoles(Roles.ROLE_REGISTRAR, address(registrar));
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        vm.prank(alice);
+        registrar.setDefaultResolver(safe);
+        registrar.setDefaultResolver(safe);
+        string[] memory labels = new string[](2);
+        labels[0] = "co";
+        labels[1] = "other";
+        vm.prank(alice);
+        registrar.syncTLDs(labels);
+        assertEq(rootRegistry.getResolver("co"), safe);
+        assertEq(address(rootRegistry.getSubregistry("co")), address(child));
+        assertEq(rootRegistry.findOwner("other"), safe);
+    }
+
     function _chain(address account, uint32[3] memory ages) internal {
         RRUtils.SignedSet[] memory sets = new RRUtils.SignedSet[](3);
         sets[0].typeCovered = RRUtils.DNSTYPE_DS;

@@ -15,6 +15,7 @@ import {
     IEACGrantInitializable,
     Grant
 } from "../access-control/interfaces/IEACGrantInitializable.sol";
+import {EACBaseRolesLib} from "../access-control/libraries/EACBaseRolesLib.sol";
 import {IPermissionedRegistry} from "../registry/interfaces/IPermissionedRegistry.sol";
 import {IRegistry} from "../registry/interfaces/IRegistry.sol";
 import {RegistryRolesLib as Roles} from "../registry/libraries/RegistryRolesLib.sol";
@@ -143,6 +144,10 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     // Errors
     ////////////////////////////////////////////////////////////////////////
 
+    /// @notice The label is not a public TLD.
+    /// @dev Error selector: `0x0afb8b28`
+    error TLDNotPublic(string label);
+
     /// @notice The name cannot be imported.
     /// @dev Error selector: `0xb0ef9c4c`
     error UnsupportedName(bytes name);
@@ -229,6 +234,42 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     }
 
     /// @inheritdoc IDNSRegistrar
+    function setDefaultResolver(address resolver) external onlyOwner {
+        defaultResolver = resolver;
+    }
+
+    /// @inheritdoc IDNSRegistrar
+    function syncTLDs(string[] calldata labels) external {
+        for (uint256 i; i < labels.length; ++i) {
+            syncTLD(labels[i]);
+        }
+    }
+
+    /// @inheritdoc IDNSRegistrar
+    function syncTLD(string calldata label) public {
+        uint256 id = LibLabel.id(label);
+        if (!SUFFIXES.isPublicSuffix(NameCoder.addLabel(hex"00", label)))
+            revert TLDNotPublic(label);
+        IRegistry child = ROOT_REGISTRY.getSubregistry(label);
+        if (address(child) != address(0))
+            _validate(ROOT_REGISTRY, label, child);
+        if (ROOT_REGISTRY.getStatus(id) == IPermissionedRegistry.Status.REGISTERED) {
+            if (ROOT_REGISTRY.getResolver(label) != defaultResolver) {
+                ROOT_REGISTRY.setResolver(id, defaultResolver);
+            }
+        } else {
+            ROOT_REGISTRY.register(
+                label,
+                TOKEN_OWNER,
+                child,
+                defaultResolver,
+                EACBaseRolesLib.ALL_ROLES,
+                type(uint64).max
+            );
+        }
+    }
+
+    /// @inheritdoc IDNSRegistrar
     function inceptions(bytes32 node) public view returns (uint32) {
         if (_times[node] == 0 && address(PREVIOUS_REGISTRAR) != address(0)) {
             return PREVIOUS_REGISTRAR.inceptions(node);
@@ -236,9 +277,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
         return _times[node];
     }
 
-    /// @notice Check whether the suffix allows a claim.
-    /// @param name DNS-encoded name to check.
-    /// @return True for a non-suffix name directly below a listed suffix.
+    /// @inheritdoc IDNSRegistrar
     function isClaimable(bytes calldata name) public view returns (bool) {
         (uint8 size, uint256 offset) = NameCoder.nextLabel(name, 0);
         if (size == 0 || name[offset] == 0 || SUFFIXES.isPublicSuffix(name))

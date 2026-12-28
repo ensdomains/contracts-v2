@@ -6,8 +6,20 @@ import {DNSSEC} from "@ens/contracts/dnssec-oracle/DNSSEC.sol";
 import {IPermissionedRegistry} from "../../registry/interfaces/IPermissionedRegistry.sol";
 import {IRegistry} from "../../registry/interfaces/IRegistry.sol";
 
-/// @dev Interface selector: `0xf62b9ce5`
+/// @dev Interface selector: `0x27abdeab`
 interface IDNSRegistrar {
+    /// @notice Set the default resolver for imports and TLD synchronization.
+    /// @param resolver Resolver for default imports and synchronized TLDs.
+    function setDefaultResolver(address resolver) external;
+
+    /// @notice Enable a public TLD and update its resolver.
+    /// @param label TLD label to synchronize.
+    function syncTLD(string calldata label) external;
+
+    /// @notice Synchronize a list of public TLDs.
+    /// @param labels TLD labels to synchronize.
+    function syncTLDs(string[] calldata labels) external;
+
     /// @notice Import the DNS owner and return the parent registry and token ID.
     /// @param name DNS-encoded name to import.
     /// @param subregistry Registry to attach to the imported name.
@@ -23,6 +35,11 @@ interface IDNSRegistrar {
     )
         external
         returns (IPermissionedRegistry parentRegistry, uint256 tokenId);
+
+    /// @notice Check whether the suffix allows a claim.
+    /// @param name DNS-encoded name to check.
+    /// @return True for a non-suffix name directly below a listed suffix.
+    function isClaimable(bytes calldata name) external view returns (bool);
 
     /// @notice Return the last accepted DNS owner signature time for this node.
     /// @param node Namehash of the imported name.
