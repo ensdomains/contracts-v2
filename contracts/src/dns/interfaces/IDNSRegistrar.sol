@@ -6,11 +6,15 @@ import {DNSSEC} from "@ens/contracts/dnssec-oracle/DNSSEC.sol";
 import {IPermissionedRegistry} from "../../registry/interfaces/IPermissionedRegistry.sol";
 import {IRegistry} from "../../registry/interfaces/IRegistry.sol";
 
-/// @dev Interface selector: `0x27abdeab`
+/// @dev Interface selector: `0xe2c7b447`
 interface IDNSRegistrar {
     /// @notice Set the default resolver for imports and TLD synchronization.
     /// @param resolver Resolver for default imports and synchronized TLDs.
     function setDefaultResolver(address resolver) external;
+
+    /// @notice Reserve a name with an ENSv1 owner under a Safe-held TLD.
+    /// @param name DNS-encoded name to reserve.
+    function reserve(bytes calldata name) external;
 
     /// @notice Enable a public TLD and update its resolver.
     /// @param label TLD label to synchronize.

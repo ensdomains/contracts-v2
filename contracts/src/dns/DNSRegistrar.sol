@@ -152,6 +152,14 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @dev Error selector: `0xb0ef9c4c`
     error UnsupportedName(bytes name);
 
+    /// @notice The Safe does not hold the TLD.
+    /// @dev Error selector: `0x9dc4246e`
+    error NotSafe();
+
+    /// @notice The name has no ENSv1 owner.
+    /// @dev Error selector: `0x48d8b1cf`
+    error NoV1Owner();
+
     /// @notice Only the DNS owner can select custom settings.
     /// @dev Error selector: `0xe03f6024`
     error PermissionDenied(address caller, address owner);
@@ -214,7 +222,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
             revert PermissionDenied(msg.sender, account);
         }
         (string memory label, uint256 offset) = NameCoder.extractLabel(name, 0);
-        (parentRegistry, ) = _claim(name, offset);
+        (parentRegistry, ) = _claim(name, offset, false);
         address current = parentRegistry.findOwner(label);
         _accept(NameCoder.namehash(name, 0), inception, current, account);
         if (current == account) {
@@ -229,6 +237,24 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
             subregistry,
             resolver,
             OWNER_ROLES,
+            type(uint64).max
+        );
+    }
+
+    /// @inheritdoc IDNSRegistrar
+    function reserve(bytes calldata name) external {
+        if (!isClaimable(name))
+            revert UnsupportedName(name);
+        (string memory label, uint256 offset) = NameCoder.extractLabel(name, 0);
+        (IPermissionedRegistry parent, ) = _claim(name, offset, true);
+        if (ENS_REGISTRY_V1.owner(NameCoder.namehash(name, 0)) == address(0))
+            revert NoV1Owner();
+        parent.register(
+            label,
+            address(0),
+            IRegistry(address(0)),
+            defaultResolver,
+            0,
             type(uint64).max
         );
     }
@@ -290,7 +316,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     ////////////////////////////////////////////////////////////////////////
 
     /// @dev Walk from the root and attach a missing registry only to a Safe-held TLD.
-    function _claim(bytes calldata name, uint256 offset)
+    function _claim(bytes calldata name, uint256 offset, bool reserving)
         internal
         returns (IPermissionedRegistry parentRegistry, bytes32 node)
     {
@@ -298,7 +324,14 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
         if (bytes(label).length == 0) {
             return (ROOT_REGISTRY, bytes32(0));
         }
-        (parentRegistry, node) = _claim(name, next);
+        (parentRegistry, node) = _claim(name, next, reserving);
+        if (
+            reserving &&
+            parentRegistry == ROOT_REGISTRY &&
+            parentRegistry.findOwner(label) != TOKEN_OWNER
+        ) {
+            revert NotSafe();
+        }
         node = NameCoder.namehash(node, keccak256(bytes(label)));
         IRegistry child = parentRegistry.getSubregistry(label);
         if (address(child) == address(0)) {

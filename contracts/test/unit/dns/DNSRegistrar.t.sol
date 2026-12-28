@@ -63,7 +63,7 @@ contract DNSRegistrarTest is V2Fixture {
                 IRegistryURIRenderer(address(0))
             );
         registrar = new DNSRegistrar(
-            DNSRegistrar.ConstructorArgs({ensRegistryV1: ENS(address(0)), fallbackResolver: resolver, rootRegistry: rootRegistry, dnssecOracle: DNSSEC(
+            DNSRegistrar.ConstructorArgs({ensRegistryV1: ENS(address(0x101)), fallbackResolver: resolver, rootRegistry: rootRegistry, dnssecOracle: DNSSEC(
                 oracle
             ), oracleGatewayProvider: batchGatewayProvider, verifiableFactory: verifiableFactory, contractNamer: contractNamer, suffixes: suffixes, implementation: address(
                 implementation
@@ -88,6 +88,38 @@ contract DNSRegistrarTest is V2Fixture {
         sets[0].data = data;
         sets[0].inception = time;
         vm.mockCall(oracle, abi.encodeWithSelector(DNSSEC.verifyRRSetNow.selector), abi.encode(sets));
+    }
+
+    function test_reserve() external {
+        bytes memory callData = abi.encodeCall(ENS.owner, (NameCoder.namehash(name, 0)));
+        vm.mockCall(address(0x101), callData, abi.encode(address(0)));
+        vm.expectRevert(DNSRegistrar.NoV1Owner.selector);
+        registrar.reserve(name);
+        assertEq(address(rootRegistry.getSubregistry("co")), address(0));
+        vm.mockCall(address(0x101), callData, abi.encode(alice));
+        uint256 token = rootRegistry.getTokenId(uint256(keccak256("co")));
+        vm.prank(safe);
+        rootRegistry.unsafeTransfer(alice, token, "");
+        vm.expectRevert(DNSRegistrar.NotSafe.selector);
+        registrar.reserve(name);
+        vm.prank(alice);
+        rootRegistry.unsafeTransfer(safe, token, "");
+        vm.prank(alice);
+        registrar.reserve(name);
+        IPermissionedRegistry child =
+            IPermissionedRegistry(address(rootRegistry.getSubregistry("co")));
+        uint256 id = uint256(keccak256("alice"));
+        assertEq(uint8(child.getStatus(id)), uint8(IPermissionedRegistry.Status.RESERVED));
+        assertEq(child.getOwner(id), address(0));
+        assertEq(address(child.getSubregistry("alice")), address(0));
+        assertEq(child.roleCount(id), 0);
+        assertEq(child.getResolver("alice"), resolver);
+        assertEq(child.getExpiry(id), type(uint64).max);
+        vm.expectRevert(abi.encodeWithSignature("LabelAlreadyReserved(string)", "alice"));
+        registrar.reserve(name);
+        registrar.claim(name, none, resolver, proof);
+        vm.expectRevert(abi.encodeWithSignature("LabelAlreadyRegistered(string)", "alice"));
+        registrar.reserve(name);
     }
 
     function test_attachAndReuse() external {
@@ -124,6 +156,10 @@ contract DNSRegistrarTest is V2Fixture {
         suffixes.addPublicSuffixes(extra);
         for (uint256 i; i < invalid.length; ++i) {
             assertFalse(registrar.isClaimable(invalid[i]));
+            vm.expectRevert(
+                abi.encodeWithSelector(DNSRegistrar.UnsupportedName.selector, invalid[i])
+            );
+            registrar.reserve(invalid[i]);
             vm.expectRevert(
                 abi.encodeWithSelector(DNSRegistrar.UnsupportedName.selector, invalid[i])
             );
