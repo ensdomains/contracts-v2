@@ -15,9 +15,9 @@ import {
     IEACGrantInitializable,
     Grant
 } from "../access-control/interfaces/IEACGrantInitializable.sol";
-import {EACBaseRolesLib} from "../access-control/libraries/EACBaseRolesLib.sol";
 import {IPermissionedRegistry} from "../registry/interfaces/IPermissionedRegistry.sol";
 import {IRegistry} from "../registry/interfaces/IRegistry.sol";
+import {RegistryRolesLib as Roles} from "../registry/libraries/RegistryRolesLib.sol";
 import {IContractNamer} from "../reverse-registrar/interfaces/IContractNamer.sol";
 import {DelegatedContractNamer} from "../utils/DelegatedContractNamer.sol";
 import {LibLabel} from "../utils/LibLabel.sol";
@@ -71,6 +71,33 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @dev Oldest signature in a proof. DNS times wrap after 2^31 seconds, so an older first
     ///      inception could make each newer proof look stale.
     uint32 private constant MAX_SIGNATURE_AGE = 7300 days;
+
+    /// @dev Registry management rights and their corresponding admin rights.
+    uint256 private constant DAO_ROLES =
+        Roles.ROLE_REGISTRAR |
+        Roles.ROLE_REGISTER_RESERVED |
+        Roles.ROLE_SET_PARENT |
+        Roles.ROLE_RENEW |
+        Roles.ROLE_SET_URI |
+        Roles.ROLE_CAN_NAME;
+
+    /// @dev Admin rights for all management and import roles.
+    uint256 private constant ADMIN = (DAO_ROLES | Roles.ROLE_UNREGISTER) << 128;
+
+    /// @dev Rights to import, promote and replace names.
+    uint256 private constant WORKER =
+        Roles.ROLE_REGISTRAR | Roles.ROLE_REGISTER_RESERVED | Roles.ROLE_UNREGISTER;
+
+    /// @dev Allow the registrar to set the parent once and revoke both rights.
+    uint256 private constant TEMP = Roles.ROLE_SET_PARENT | Roles.ROLE_SET_PARENT_ADMIN;
+
+    /// @dev Rights for a DNS owner on an imported name.
+    uint256 private constant OWNER_ROLES =
+        Roles.ROLE_SET_RESOLVER |
+        Roles.ROLE_SET_RESOLVER_ADMIN |
+        Roles.ROLE_SET_SUBREGISTRY |
+        Roles.ROLE_SET_SUBREGISTRY_ADMIN |
+        Roles.ROLE_CAN_TRANSFER_ADMIN;
 
     /// @notice ENSv1 global registry.
     ENS public immutable ENS_REGISTRY_V1;
@@ -196,7 +223,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
             account,
             subregistry,
             resolver,
-            EACBaseRolesLib.ALL_ROLES,
+            OWNER_ROLES,
             type(uint64).max
         );
     }
@@ -240,8 +267,9 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
                 revert MissingRegistry();
             }
             uint256 salt = uint256(keccak256(abi.encode("TemporaryRegistry", node)));
-            Grant[] memory grants = new Grant[](1);
-            grants[0] = Grant(address(this), EACBaseRolesLib.ALL_ROLES);
+            Grant[] memory grants = new Grant[](2);
+            grants[0] = Grant(owner(), DAO_ROLES | ADMIN);
+            grants[1] = Grant(address(this), WORKER | TEMP);
             address proxy =
                 VERIFIABLE_FACTORY.deployProxy(
                     IMPLEMENTATION,
@@ -249,6 +277,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
                     abi.encodeCall(IEACGrantInitializable.initialize, (grants))
                 );
             IPermissionedRegistry(proxy).setParent(parentRegistry, label);
+            IPermissionedRegistry(proxy).revokeRootRoles(TEMP, address(this));
             child = IRegistry(proxy);
             parentRegistry.setSubregistry(LibLabel.id(label), child);
         }

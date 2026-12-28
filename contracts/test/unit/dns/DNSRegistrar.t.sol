@@ -167,6 +167,30 @@ contract DNSRegistrarTest is V2Fixture {
         assertEq(child.getResolver("alice"), safe);
     }
 
+    function test_registryRoles() external {
+        (IPermissionedRegistry child, uint256 id) = registrar.claim(name, none, resolver, proof);
+        uint256 worker = Roles.ROLE_REGISTRAR | Roles.ROLE_REGISTER_RESERVED | Roles.ROLE_UNREGISTER;
+        uint256 dao =
+            Roles.ROLE_REGISTRAR |
+            Roles.ROLE_REGISTER_RESERVED |
+            Roles.ROLE_SET_PARENT |
+            Roles.ROLE_RENEW |
+            Roles.ROLE_SET_URI |
+            Roles.ROLE_CAN_NAME;
+        dao |= (dao | Roles.ROLE_UNREGISTER) << 128;
+        assertEq(child.roles(0, address(this)), dao);
+        assertEq(child.roles(0, address(registrar)), worker);
+        assertEq(child.roleCount(0), dao + worker);
+        assertEq(
+            child.roles(id, alice),
+            Roles.ROLE_SET_RESOLVER |
+            Roles.ROLE_SET_RESOLVER_ADMIN |
+            Roles.ROLE_SET_SUBREGISTRY |
+            Roles.ROLE_SET_SUBREGISTRY_ADMIN |
+            Roles.ROLE_CAN_TRANSFER_ADMIN
+        );
+    }
+
     function _chain(address account, uint32[3] memory ages) internal {
         RRUtils.SignedSet[] memory sets = new RRUtils.SignedSet[](3);
         sets[0].typeCovered = RRUtils.DNSTYPE_DS;
