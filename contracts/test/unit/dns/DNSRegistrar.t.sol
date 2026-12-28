@@ -8,6 +8,7 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
 import {
     DNSRegistrar,
+    IDNSRegistrar,
     DNSSEC,
     RRUtils,
     ENS,
@@ -24,7 +25,7 @@ contract DNSRegistrarTest is V2Fixture {
     DNSRegistrar registrar;
     SimplePublicSuffixList suffixes;
     address safe = makeAddr("safe");
-    address alice = makeAddr("alice");
+    address alice = makeAddr("dnsOwner419");
     address oracle = makeAddr("oracle");
     address resolver = makeAddr("resolver");
     IRegistry none = IRegistry(address(0));
@@ -33,11 +34,26 @@ contract DNSRegistrarTest is V2Fixture {
 
     function setUp() external {
         deployV2Fixture();
+        vm.warp(100); // The tests use small signature times.
         suffixes = new SimplePublicSuffixList();
         bytes[] memory names = new bytes[](2);
         names[0] = NameCoder.encode("co");
         names[1] = NameCoder.encode("other");
         suffixes.addPublicSuffixes(names);
+        rootRegistry.register(
+            "co",
+            safe,
+            none,
+            resolver,
+            EACBaseRolesLib.ALL_ROLES,
+            type(uint64).max
+        );
+        _deploy(IDNSRegistrar(address(0)));
+        proof.push();
+        _answer(alice, 1);
+    }
+
+    function _deploy(IDNSRegistrar previous) internal {
         UserRegistry implementation =
             new UserRegistry(
                 labelStore,
@@ -51,20 +67,10 @@ contract DNSRegistrarTest is V2Fixture {
                 oracle
             ), oracleGatewayProvider: batchGatewayProvider, verifiableFactory: verifiableFactory, contractNamer: contractNamer, suffixes: suffixes, implementation: address(
                 implementation
-            ), tokenOwner: safe, owner: address(this)})
-        );
-        rootRegistry.register(
-            "co",
-            safe,
-            none,
-            resolver,
-            EACBaseRolesLib.ALL_ROLES,
-            type(uint64).max
+            ), tokenOwner: safe, owner: address(this), previous: previous})
         );
         vm.prank(safe);
         rootRegistry.setApprovalForAll(address(registrar), true);
-        proof.push();
-        _answer(alice, 1);
     }
 
     function _answer(address account, uint32 time) internal {
@@ -76,11 +82,12 @@ contract DNSRegistrarTest is V2Fixture {
                 "a=",
                 vm.toString(account)
             );
-        vm.mockCall(
-            oracle,
-            abi.encodeWithSignature("verifyRRSet((bytes,bytes)[])"),
-            abi.encode(data, time)
-        );
+        RRUtils.SignedSet[] memory sets = new RRUtils.SignedSet[](1);
+        sets[0].name = abi.encodePacked("\x04_ens", name);
+        sets[0].typeCovered = RRUtils.DNSTYPE_TXT;
+        sets[0].data = data;
+        sets[0].inception = time;
+        vm.mockCall(oracle, abi.encodeWithSelector(DNSSEC.verifyRRSetNow.selector), abi.encode(sets));
     }
 
     function test_attachAndReuse() external {
@@ -123,6 +130,286 @@ contract DNSRegistrarTest is V2Fixture {
             registrar.claim(invalid[i], none, resolver, proof);
         }
         assertTrue(registrar.isClaimable(name));
+        registrar.claim(name, none, resolver, proof);
+    }
+
+    function test_ownerTime() external {
+        registrar.claim(name, none, resolver, proof);
+        _answer(safe, 1);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+        _answer(safe, 2);
+        registrar.claim(name, none, resolver, proof);
+        _answer(safe, 1);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+        _answer(safe, 2);
+        registrar.claim(name, none, resolver, proof);
+    }
+
+    function test_zeroOwner() external {
+        _answer(address(0), 1);
+        vm.expectRevert(DNSRegistrar.NoOwnerRecordFound.selector);
+        registrar.claim(name, none, resolver, proof);
+        _answer(alice, 1);
+        registrar.claim(name, none, resolver, proof);
+    }
+
+    function _chain(address account, uint32[3] memory ages) internal {
+        RRUtils.SignedSet[] memory sets = new RRUtils.SignedSet[](3);
+        sets[0].typeCovered = RRUtils.DNSTYPE_DS;
+        sets[1].typeCovered = RRUtils.DNSTYPE_DNSKEY;
+        for (uint256 i; i < 2; ++i) {
+            sets[i].name = name;
+            sets[i].data = abi.encodePacked(
+                name,
+                sets[i].typeCovered,
+                hex"00010000003c0014",
+                account
+            );
+        }
+        sets[2].name = abi.encodePacked("\x04_ens", name);
+        sets[2].typeCovered = RRUtils.DNSTYPE_TXT;
+        sets[2].data = abi.encodePacked(
+            sets[2].name,
+            hex"001000010000003c002d2c",
+            "a=",
+            vm.toString(account)
+        );
+        for (uint256 i; i < sets.length; ++i) {
+            unchecked {
+                sets[i].inception = uint32(block.timestamp) - ages[i];
+            }
+        }
+        vm.mockCall(oracle, abi.encodeWithSelector(DNSSEC.verifyRRSetNow.selector), abi.encode(sets));
+    }
+
+    function testFuzz_nextOwner(uint256 seed) external {
+        vm.warp(1_800_000_000);
+        uint32[3] memory ages;
+        bool future;
+        bool old;
+        for (uint256 i; i < ages.length; ++i) {
+            ages[i] = uint32(uint256(keccak256(abi.encode(seed, i))));
+            if (ages[i] > uint32(type(int32).max))
+                future = true;
+            if (ages[i] > 7300 days)
+                old = true;
+        }
+        _chain(alice, ages);
+        // Model the serial time check of the verifier.
+        if (future) {
+            vm.mockCallRevert(
+                oracle,
+                abi.encodeWithSelector(DNSSEC.verifyRRSetNow.selector),
+                "future"
+            );
+        }
+        try registrar.claim(name, none, resolver, proof) returns (
+            IPermissionedRegistry child,
+            uint256
+        ) {
+            assertFalse(old);
+            assertEq(child.findOwner("alice"), alice);
+        } catch (bytes memory err) {
+            assertTrue(old);
+            assertEq(
+                err,
+                future ? bytes("future") : abi.encodeWithSelector(DNSRegistrar.StaleProof.selector)
+            );
+        }
+        vm.clearMockedCalls();
+        vm.warp(1_800_000_000 + 365 days);
+        _chain(safe, [uint32(60), 60, 60]);
+        (IPermissionedRegistry next, ) = registrar.claim(name, none, resolver, proof);
+        assertEq(next.findOwner("alice"), safe);
+    }
+
+    function test_emptyProof() external {
+        proof.pop();
+        vm.expectRevert(DNSRegistrar.NoOwnerRecordFound.selector);
+        registrar.claim(name, none, resolver, proof);
+    }
+
+    function test_getParentReverts() external {
+        vm.prank(safe);
+        rootRegistry.setSubregistry(uint256(keccak256("co")), ethRegistry);
+        vm.mockCallRevert(address(ethRegistry), abi.encodeCall(IRegistry.getParent, ()), "error");
+        vm.expectRevert(DNSRegistrar.MissingRegistry.selector);
+        registrar.claim(name, none, resolver, proof);
+    }
+
+    function _history(uint32 time) internal {
+        IDNSRegistrar previous = IDNSRegistrar(address(0x1234));
+        bytes32 node = NameCoder.namehash(name, 0);
+        vm.mockCall(address(previous), abi.encodeCall(previous.inceptions, (node)), abi.encode(time));
+        _deploy(previous);
+        assertEq(registrar.inceptions(node), time);
+    }
+
+    function test_previousInception() external {
+        vm.warp(1_800_000_000);
+        _history(1);
+        _answer(alice, 1_799_999_999);
+        registrar.claim(name, none, resolver, proof);
+        assertEq(registrar.inceptions(NameCoder.namehash(name, 0)), 1_799_999_999);
+    }
+
+    function test_previousTie() external {
+        vm.warp(1_800_000_000);
+        uint32 time = 1_799_999_999;
+        _history(time);
+        _answer(alice, time - 1);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+        _answer(alice, time);
+        (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+        assertEq(child.findOwner("alice"), alice);
+        _answer(safe, time);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+        vm.prank(address(registrar));
+        child.unregister(uint256(keccak256("alice")));
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+        _answer(alice, time);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+    }
+
+    function test_previousTieWithOwner() external {
+        registrar.claim(name, none, resolver, proof);
+        _deploy(registrar);
+        _answer(safe, 1);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+    }
+
+    function test_ageLimit() external {
+        _limits(0);
+    }
+
+    function test_ageLimitWithHistory() external {
+        uint32 last = 1_800_000_000 - 7300 days - 1;
+        _history(last);
+        _limits(last);
+    }
+
+    function _limits(uint32 last) internal {
+        vm.warp(1_800_000_000);
+        for (uint256 i; i < 3; ++i) {
+            _boundary(i, 7300 days, last);
+            _boundary(i, 7300 days + 1, last);
+            _boundary(i, uint32(type(int32).max), last);
+        }
+    }
+
+    function _boundary(uint256 index, uint32 age, uint32 last) internal {
+        uint256 snap = vm.snapshotState();
+        uint32[3] memory ages;
+        ages[index] = age;
+        _chain(alice, ages);
+        if (age == 7300 days) {
+            (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+            assertEq(child.findOwner("alice"), alice);
+        } else {
+            vm.expectRevert(DNSRegistrar.StaleProof.selector);
+            registrar.claim(name, none, resolver, proof);
+            assertEq(registrar.inceptions(NameCoder.namehash(name, 0)), last);
+            _chain(safe, [uint32(60), 60, 60]);
+            (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+            assertEq(child.findOwner("alice"), safe);
+        }
+        assertTrue(vm.revertToState(snap));
+    }
+
+    function test_ageLimitLater() external {
+        vm.warp(1_800_000_000);
+        _chain(alice, [uint32(7300 days), 7300 days, 7300 days]);
+        registrar.claim(name, none, resolver, proof);
+        vm.warp(1_800_000_000 + 40 * 365 days);
+        _chain(safe, [uint32(60), 60, 60]);
+        (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+        assertEq(child.findOwner("alice"), safe);
+    }
+
+    function test_zeroInception() external {
+        vm.warp(1_800_000_000);
+        _answer(alice, 0);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+        _answer(safe, uint32(block.timestamp));
+        (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+        assertEq(child.findOwner("alice"), safe);
+    }
+
+    function test_wrappedAge() external {
+        vm.warp(2 ** 32 + 60);
+        _answer(alice, type(uint32).max - 7300 days + 60);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+        _answer(alice, type(uint32).max - 7300 days + 61);
+        registrar.claim(name, none, resolver, proof);
+        _answer(safe, 0);
+        registrar.claim(name, none, resolver, proof);
+    }
+
+    function _records(uint32 parentTime, uint8 value, uint32 ownerTime, address account) internal {
+        RRUtils.SignedSet[] memory sets = new RRUtils.SignedSet[](2);
+        sets[0].name = NameCoder.encode("co");
+        sets[0].typeCovered = RRUtils.DNSTYPE_TXT;
+        sets[0].inception = parentTime;
+        sets[0].data = abi.encodePacked(sets[0].name, hex"001000010000003c000201", value);
+        sets[1].name = abi.encodePacked("\x04_ens", name);
+        sets[1].typeCovered = RRUtils.DNSTYPE_TXT;
+        sets[1].inception = ownerTime;
+        sets[1].data = abi.encodePacked(
+            sets[1].name,
+            hex"001000010000003c002d2c",
+            "a=",
+            vm.toString(account)
+        );
+        vm.mockCall(oracle, abi.encodeWithSelector(DNSSEC.verifyRRSetNow.selector), abi.encode(sets));
+    }
+
+    function test_staleParent() external {
+        _records(2, 1, 2, alice);
+        (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+        _records(1, 2, 3, safe);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+        bytes32 node = NameCoder.namehash(name, 0);
+        assertEq(registrar.inceptions(node), 2);
+        assertEq(child.findOwner("alice"), alice);
+        _records(1, 1, 3, safe);
+        registrar.claim(name, none, resolver, proof);
+        assertEq(registrar.inceptions(node), 3);
+        assertEq(child.findOwner("alice"), safe);
+    }
+
+    function _rejectLeaf(bytes memory wire, uint16 kind, bytes memory data) internal {
+        RRUtils.SignedSet[] memory sets = new RRUtils.SignedSet[](1);
+        sets[0].name = wire;
+        sets[0].typeCovered = kind;
+        sets[0].inception = 2;
+        sets[0].data = abi.encodePacked(wire, kind, hex"00010000003c", uint16(data.length), data);
+        vm.mockCall(oracle, abi.encodeWithSelector(DNSSEC.verifyRRSetNow.selector), abi.encode(sets));
+        vm.expectRevert(DNSRegistrar.NoOwnerRecordFound.selector);
+        registrar.claim(name, none, resolver, proof);
+        assertEq(registrar.inceptions(NameCoder.namehash(name, 0)), 0);
+        assertEq(address(rootRegistry.getSubregistry("co")), address(0));
+    }
+
+    function test_ownerRecord() external {
+        bytes memory wire = abi.encodePacked("\x04_ens", name);
+        _rejectLeaf(wire, RRUtils.DNSTYPE_TXT, hex"04623d6f6b");
+        _rejectLeaf(wire, 1, hex"c0000201");
+        _rejectLeaf(
+            NameCoder.encode("_ens.bob.co"),
+            RRUtils.DNSTYPE_TXT,
+            abi.encodePacked(hex"2c", "a=", vm.toString(alice))
+        );
+        _answer(alice, 1);
         registrar.claim(name, none, resolver, proof);
     }
 }

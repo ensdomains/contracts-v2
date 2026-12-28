@@ -6,7 +6,7 @@ import {DNSSEC} from "@ens/contracts/dnssec-oracle/DNSSEC.sol";
 import {IPermissionedRegistry} from "../../registry/interfaces/IPermissionedRegistry.sol";
 import {IRegistry} from "../../registry/interfaces/IRegistry.sol";
 
-/// @dev Interface selector: `0xd3baf1a4`
+/// @dev Interface selector: `0xf62b9ce5`
 interface IDNSRegistrar {
     /// @notice Import the DNS owner and return the parent registry and token ID.
     /// @param name DNS-encoded name to import.
@@ -23,4 +23,9 @@ interface IDNSRegistrar {
     )
         external
         returns (IPermissionedRegistry parentRegistry, uint256 tokenId);
+
+    /// @notice Return the last accepted DNS owner signature time for this node.
+    /// @param node Namehash of the imported name.
+    /// @return The accepted signature time, or zero if unknown.
+    function inceptions(bytes32 node) external view returns (uint32);
 }

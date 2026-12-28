@@ -2,11 +2,11 @@
 pragma solidity 0.8.25;
 
 import {IGatewayProvider} from "@ens/contracts/ccipRead/IGatewayProvider.sol";
+import {DNSClaimChecker} from "@ens/contracts/dnsregistrar/DNSClaimChecker.sol";
 import {PublicSuffixList} from "@ens/contracts/dnsregistrar/PublicSuffixList.sol";
 import {DNSSEC} from "@ens/contracts/dnssec-oracle/DNSSEC.sol";
 import {RRUtils} from "@ens/contracts/dnssec-oracle/RRUtils.sol";
 import {ENS} from "@ens/contracts/registry/ENS.sol";
-import {HexUtils} from "@ens/contracts/utils/HexUtils.sol";
 import {NameCoder} from "@ens/contracts/utils/NameCoder.sol";
 import {IVerifiableFactory} from "@ensdomains/verifiable-factory/IVerifiableFactory.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
@@ -16,7 +16,6 @@ import {
     Grant
 } from "../access-control/interfaces/IEACGrantInitializable.sol";
 import {EACBaseRolesLib} from "../access-control/libraries/EACBaseRolesLib.sol";
-import {InvalidOwner} from "../CommonErrors.sol";
 import {IPermissionedRegistry} from "../registry/interfaces/IPermissionedRegistry.sol";
 import {IRegistry} from "../registry/interfaces/IRegistry.sol";
 import {IContractNamer} from "../reverse-registrar/interfaces/IContractNamer.sol";
@@ -24,7 +23,6 @@ import {DelegatedContractNamer} from "../utils/DelegatedContractNamer.sol";
 import {LibLabel} from "../utils/LibLabel.sol";
 
 import {IDNSRegistrar} from "./interfaces/IDNSRegistrar.sol";
-import {LibDNSSEC} from "./libraries/LibDNSSEC.sol";
 
 /// @notice Register ENS names from authenticated DNS ownership records.
 contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
@@ -56,11 +54,23 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
         address tokenOwner;
         /// @param owner Contract owner.
         address owner;
+        /// @param previous Registrar with the v1 inception getter, or zero.
+        IDNSRegistrar previous;
+    }
+
+    /// @dev Pack the parent inception and record digest into one slot.
+    struct Seen {
+        uint32 inception;
+        bytes28 digest;
     }
 
     ////////////////////////////////////////////////////////////////////////
-    // Immutables
+    // Constants & Immutables
     ////////////////////////////////////////////////////////////////////////
+
+    /// @dev Oldest signature in a proof. DNS times wrap after 2^31 seconds, so an older first
+    ///      inception could make each newer proof look stale.
+    uint32 private constant MAX_SIGNATURE_AGE = 7300 days;
 
     /// @notice ENSv1 global registry.
     ENS public immutable ENS_REGISTRY_V1;
@@ -86,6 +96,9 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @notice Shared list of public suffixes.
     PublicSuffixList public immutable SUFFIXES;
 
+    /// @notice Source of earlier owner signature times.
+    IDNSRegistrar public immutable PREVIOUS_REGISTRAR;
+
     ////////////////////////////////////////////////////////////////////////
     // Storage
     ////////////////////////////////////////////////////////////////////////
@@ -93,8 +106,11 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @notice Resolver for imports with default settings.
     address public defaultResolver;
 
-    /// @notice Most recent signature time for each claimed domain.
-    mapping(bytes name => uint32 inception) public inceptions;
+    /// @dev Last local owner proof for each imported name.
+    mapping(bytes32 node => uint32 inception) private _times;
+
+    /// @dev Accepted parent records by name and record type.
+    mapping(bytes32 node => mapping(uint16 kind => Seen record) byType) private _parents;
 
     ////////////////////////////////////////////////////////////////////////
     // Errors
@@ -108,7 +124,11 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @dev Error selector: `0x11d07a47`
     error MissingRegistry();
 
-    /// @notice A newer proof has already been accepted.
+    /// @notice The proof has no usable owner record for this name.
+    /// @dev Error selector: `0x6260f6f8`
+    error NoOwnerRecordFound();
+
+    /// @notice A signature is too old or conflicts with accepted owner or parent history.
     /// @dev Error selector: `0x2dd6a7af`
     error StaleProof();
 
@@ -121,6 +141,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
         Ownable(args.owner)
         DelegatedContractNamer(args.contractNamer)
     {
+        PREVIOUS_REGISTRAR = args.previous;
         SUFFIXES = args.suffixes;
         IMPLEMENTATION = args.implementation;
         TOKEN_OWNER = args.tokenOwner;
@@ -149,19 +170,12 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
         if (!isClaimable(name)) {
             revert UnsupportedName(name);
         }
-        (bytes memory data, uint32 inception) = DNSSEC_ORACLE.verifyRRSet(rrs);
-        address account = _parseOwner(name, data);
-        if (account == address(0)) {
-            revert InvalidOwner();
-        }
-        if (!RRUtils.serialNumberGte(inception, inceptions[name])) {
-            revert StaleProof();
-        }
-        inceptions[name] = inception;
-
+        (address account, uint32 inception) = _verify(name, rrs);
         (string memory label, uint256 offset) = NameCoder.extractLabel(name, 0);
         (parentRegistry, ) = _claim(name, offset);
-        if (parentRegistry.findOwner(label) != address(0)) {
+        address current = parentRegistry.findOwner(label);
+        _accept(NameCoder.namehash(name, 0), inception, current, account);
+        if (current != address(0)) {
             parentRegistry.unregister(LibLabel.id(label));
         }
         tokenId = parentRegistry.register(
@@ -172,6 +186,14 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
             EACBaseRolesLib.ALL_ROLES,
             type(uint64).max
         );
+    }
+
+    /// @inheritdoc IDNSRegistrar
+    function inceptions(bytes32 node) public view returns (uint32) {
+        if (_times[node] == 0 && address(PREVIOUS_REGISTRAR) != address(0)) {
+            return PREVIOUS_REGISTRAR.inceptions(node);
+        }
+        return _times[node];
     }
 
     /// @notice Check whether the suffix allows a claim.
@@ -221,33 +243,59 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
         parentRegistry = IPermissionedRegistry(address(child));
     }
 
-    /// @dev Read the owner address from a matching TXT record.
-    function _parseOwner(bytes memory name, bytes memory data)
-        internal
-        pure
-        returns (address account)
-    {
-        bytes memory txtName = NameCoder.addLabel(name, "_ens");
-        for (
-            RRUtils.RRIterator memory iter = RRUtils.iterateRRs(data, 0);
-            !RRUtils.done(iter);
-            RRUtils.next(iter)
-        ) {
-            if (LibDNSSEC.isTXTForName(iter, txtName)) {
-                bytes memory txt = LibDNSSEC.decodeTXT(iter.data, iter.rdataOffset, iter.nextOffset);
-                if (txt.length == 44 && bytes4(txt) == "a=0x") {
-                    (address addr, bool ok) = HexUtils.hexToAddress(txt, 4, 44);
-                    if (ok) {
-                        return addr;
-                    }
-                }
-            }
-        }
-    }
-
     ////////////////////////////////////////////////////////////////////////
     // Private Functions
     ////////////////////////////////////////////////////////////////////////
+
+    /// @dev Equal times can confirm an existing owner or import a time from an earlier registrar,
+    ///      but cannot replace an owner or recreate an entry that this registrar imported.
+    function _accept(bytes32 node, uint32 time, address current, address account) private {
+        uint32 last = inceptions(node);
+        bool canTie = current == account || (current == address(0) && _times[node] == 0);
+        if (last != 0 && (!RRUtils.serialNumberGte(time, last) || (time == last && !canTie)))
+            revert StaleProof();
+        _times[node] = time;
+    }
+
+    /// @dev Authenticate every set before recording any signature time.
+    function _verify(bytes calldata name, DNSSEC.RRSetWithSignature[] calldata proof)
+        private
+        returns (address account, uint32 inception)
+    {
+        if (proof.length == 0)
+            revert NoOwnerRecordFound();
+        RRUtils.SignedSet[] memory sets = DNSSEC_ORACLE.verifyRRSetNow(proof);
+        RRUtils.SignedSet memory leaf = sets[sets.length - 1];
+        for (uint256 i; i < sets.length; ++i) {
+            unchecked {
+                if (uint32(block.timestamp) - sets[i].inception > MAX_SIGNATURE_AGE)
+                    revert StaleProof();
+            }
+            if (i + 1 < sets.length)
+                _remember(sets[i]);
+        }
+        bool found;
+        (account, found) = DNSClaimChecker.getOwnerAddress(name, leaf.data);
+        if (!found || account == address(0))
+            revert NoOwnerRecordFound();
+        inception = leaf.inception;
+    }
+
+    /// @dev Keep the first digest on a tie. Older signatures must cover unchanged data.
+    function _remember(RRUtils.SignedSet memory s) private {
+        Seen storage last = _parents[NameCoder.namehash(s.name, 0)][s.typeCovered];
+        bytes28 digest = bytes28(DNSClaimChecker.computeRecordHash(s.data));
+        if (
+            (last.inception != 0 || last.digest != 0) &&
+            RRUtils.serialNumberGte(last.inception, s.inception)
+        ) {
+            if (last.inception == s.inception || last.digest == digest)
+                return;
+            revert StaleProof();
+        }
+        last.inception = s.inception;
+        last.digest = digest;
+    }
 
     /// @dev Check the registry address, parent and label.
     function _validate(IRegistry parent, string memory label, IRegistry child) private view {
