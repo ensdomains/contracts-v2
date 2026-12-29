@@ -9,7 +9,11 @@ import {
 import { concat, getAddress, parseAbi, toHex, type Address } from "viem";
 
 import { DEPLOYMENT_ROLES, ROLES } from "../../script/deploy-constants.js";
-import { retirePreviousV2Roles, verifyV2Roles } from "../../script/migrate.js";
+import {
+  retirePreviousV2Roles,
+  verifyV2Roles,
+  type RoleAuditStage,
+} from "../../script/migrate.js";
 import { idFromLabel } from "../utils/utils.js";
 
 const TEST_TIMEOUT_MS = 120_000;
@@ -344,51 +348,100 @@ describe("v2 role audit", () => {
     TEST_TIMEOUT_MS,
   );
 
-  it(
-    "expects the grants a TLD sync makes, whoever sends it",
-    async () => {
-      writeDeploymentArtifacts();
-      const label = "roleaudittld";
-      const suffixList = env.rocketh.deployments.SimplePublicSuffixList;
-      const dnsRegistrar = env.rocketh.deployments.TemporaryDNSRegistrar;
-      if (!suffixList || !dnsRegistrar) return;
+  for (const registrarName of [
+    "TemporaryDNSRegistrar",
+    "DNSRegistrarV2",
+  ] as const) {
+    it(
+      `expects the grants a TLD sync through ${registrarName} makes, whoever sends it`,
+      async () => {
+        writeDeploymentArtifacts();
+        const label = `roleaudit${registrarName.toLowerCase()}`;
+        const suffixList = env.rocketh.deployments.SimplePublicSuffixList;
+        const dnsRegistrar = env.rocketh.deployments[registrarName];
+        if (!suffixList || !dnsRegistrar) return;
 
-      const suffixOwner = await env.client.readContract({
-        address: suffixList.address,
-        abi: SUFFIX_LIST_ABI,
-        functionName: "owner",
-      });
-      await env.client.impersonateAccount({ address: suffixOwner });
-      await env.waitFor(
-        env.client.writeContract({
+        const suffixOwner = await env.client.readContract({
           address: suffixList.address,
           abi: SUFFIX_LIST_ABI,
-          functionName: "addPublicSuffixes",
-          args: [
-            [concat([toHex(label.length, { size: 1 }), toHex(label), "0x00"])],
-          ],
-          account: suffixOwner,
-          chain: env.client.chain,
-        }),
-      );
-      await env.waitFor(
-        env.client.writeContract({
-          address: dnsRegistrar.address,
-          abi: DNS_REGISTRAR_ABI,
-          functionName: "syncTLD",
-          args: [label],
-          account: env.namedAccounts.user,
-          chain: env.client.chain,
-        }),
-      );
+          functionName: "owner",
+        });
+        await env.client.impersonateAccount({ address: suffixOwner });
+        await env.waitFor(
+          env.client.writeContract({
+            address: suffixList.address,
+            abi: SUFFIX_LIST_ABI,
+            functionName: "addPublicSuffixes",
+            args: [
+              [
+                concat([
+                  toHex(label.length, { size: 1 }),
+                  toHex(label),
+                  "0x00",
+                ]),
+              ],
+            ],
+            account: suffixOwner,
+            chain: env.client.chain,
+          }),
+        );
+        await env.waitFor(
+          env.client.writeContract({
+            address: dnsRegistrar.address,
+            abi: DNS_REGISTRAR_ABI,
+            functionName: "syncTLD",
+            args: [label],
+            account: env.namedAccounts.user,
+            chain: env.client.chain,
+          }),
+        );
 
-      const findings = await audit({ reportOnly: true });
-      const rootFindings = findings.filter((finding) =>
-        finding.kind === "unexpected"
-          ? finding.holder.contract === "RootRegistry"
-          : finding.expectation.contract === "RootRegistry",
+        const findings = await audit({ reportOnly: true });
+        const rootFindings = findings.filter((finding) =>
+          finding.kind === "unexpected"
+            ? finding.holder.contract === "RootRegistry"
+            : finding.expectation.contract === "RootRegistry",
+        );
+        expect(rootFindings).toEqual([]);
+      },
+      TEST_TIMEOUT_MS,
+    );
+  }
+
+  it(
+    "expects no TemporaryDNSRegistrar roles after the DNS registrar switch",
+    async () => {
+      writeDeploymentArtifacts();
+      const temporary = env.rocketh.deployments.TemporaryDNSRegistrar;
+      const current = env.rocketh.deployments.DNSRegistrarV2;
+      if (!temporary || !current) return;
+      const accounts = [temporary, current].map(({ address }) =>
+        getAddress(address),
       );
-      expect(rootFindings).toEqual([]);
+      const kinds = async (stage: RoleAuditStage) =>
+        (await audit({ reportOnly: true, stage }))
+          .map((finding) => ({
+            kind: finding.kind,
+            account: getAddress(
+              finding.kind === "unexpected"
+                ? (finding.holder.account as Address)
+                : finding.expectation.account,
+            ),
+          }))
+          .filter(({ account }) => accounts.includes(account));
+
+      expect(await kinds("post-registry-handover")).toEqual([]);
+      expect(await kinds("post-dns-registrar-switch")).toEqual([
+        { kind: "unexpected", account: accounts[0] },
+      ]);
+      await env.v2.RootRegistry.write.revokeRootRoles(
+        [DEPLOYMENT_ROLES.TEMPORARY_DNS_REGISTRAR_ROOT, temporary.address],
+        { account: env.namedAccounts.deployer },
+      );
+      expect(await kinds("post-registry-handover")).toEqual([
+        { kind: "missing", account: accounts[0] },
+      ]);
+      expect(await kinds("post-dns-registrar-switch")).toEqual([]);
     },
     TEST_TIMEOUT_MS,
   );

@@ -3942,17 +3942,28 @@ const EAC_ROLES_CHANGED_EVENT = parseAbiItem(
 const AUDITED_REGISTRIES = ["RootRegistry", "ETHRegistry"] as const;
 
 /// Points in the migration the v2 role audit checks against, in order: before phase 6,
-/// after it, and after the deployer hands the registries over.
+/// after it, after the deployer hands the registries over, and after DNSRegistrarV2
+/// replaces TemporaryDNSRegistrar.
 export const ROLE_AUDIT_STAGES = [
   "pre-handoff",
   "post-handoff",
   "post-registry-handover",
+  "post-dns-registrar-switch",
 ] as const;
 export type RoleAuditStage = (typeof ROLE_AUDIT_STAGES)[number];
 
 const DEPLOYER_STAGES: RoleAuditStage[] = ["pre-handoff", "post-handoff"];
-const HANDED_OVER_STAGES: RoleAuditStage[] = ["post-registry-handover"];
+const HANDED_OVER_STAGES: RoleAuditStage[] = [
+  "post-registry-handover",
+  "post-dns-registrar-switch",
+];
 const REGISTRAR_STAGES: RoleAuditStage[] = [
+  "post-handoff",
+  "post-registry-handover",
+  "post-dns-registrar-switch",
+];
+const TEMPORARY_REGISTRAR_STAGES: RoleAuditStage[] = [
+  "pre-handoff",
   "post-handoff",
   "post-registry-handover",
 ];
@@ -3987,6 +3998,7 @@ const EXPECTED_ROOT_ROLES: Record<
     {
       deployment: "TemporaryDNSRegistrar",
       roles: DEPLOYMENT_ROLES.TEMPORARY_DNS_REGISTRAR_ROOT,
+      stages: TEMPORARY_REGISTRAR_STAGES,
     },
     {
       deployment: "DNSRegistrarV2",
@@ -4232,19 +4244,21 @@ export async function verifyV2Roles(opts: {
     }
 
     if (registryName === "RootRegistry") {
-      expectations.push(
-        ...(await syncedTLDExpectations({
-          client,
-          registry,
-          dnsRegistrar: maybeLoadV2Deployment(
-            deploymentsDir,
-            deploymentNetwork,
-            "TemporaryDNSRegistrar",
-          ),
-          fromBlock:
-            opts.fromBlock !== undefined ? BigInt(opts.fromBlock) : undefined,
-        })),
-      );
+      for (const name of ["TemporaryDNSRegistrar", "DNSRegistrarV2"]) {
+        expectations.push(
+          ...(await syncedTLDExpectations({
+            client,
+            registry,
+            dnsRegistrar: maybeLoadV2Deployment(
+              deploymentsDir,
+              deploymentNetwork,
+              name,
+            ),
+            fromBlock:
+              opts.fromBlock !== undefined ? BigInt(opts.fromBlock) : undefined,
+          })),
+        );
+      }
     }
 
     for (const holding of map.holdings) {
@@ -11576,7 +11590,7 @@ export async function main(argv = process.argv): Promise<void> {
           .addOption(
             new Option(
               "--stage <stage>",
-              "Point in the migration to audit against: before phase 6, after it, after the registry handover, or after the owner drops its root registry roles",
+              "Point in the migration to audit against: before phase 6, after it, after the registry handover, or after DNSRegistrarV2 replaces TemporaryDNSRegistrar",
             )
               .choices(ROLE_AUDIT_STAGES)
               .default("post-handoff"),
