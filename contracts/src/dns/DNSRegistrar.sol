@@ -55,7 +55,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
         address tokenOwner;
         /// @param owner Contract owner.
         address owner;
-        /// @param previous Registrar with the v1 inception getter, or zero.
+        /// @param previous Registrar with both v1 inception getters, or zero.
         IDNSRegistrar previous;
     }
 
@@ -372,6 +372,19 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     }
 
     /// @inheritdoc IDNSRegistrar
+    function getInception(bytes memory name, uint16 typeCovered)
+        public
+        view
+        returns (uint32 inception, bytes28 recordHash)
+    {
+        Seen storage last = _parents[NameCoder.namehash(name, 0)][typeCovered];
+        (inception, recordHash) = (last.inception, last.digest);
+        if (inception == 0 && recordHash == 0 && address(PREVIOUS_REGISTRAR) != address(0)) {
+            return PREVIOUS_REGISTRAR.getInception(name, typeCovered);
+        }
+    }
+
+    /// @inheritdoc IDNSRegistrar
     function isClaimable(bytes calldata name) public view returns (bool) {
         (uint8 size, uint256 offset) = NameCoder.nextLabel(name, 0);
         if (size == 0 || name[offset] == 0 || SUFFIXES.isPublicSuffix(name))
@@ -451,18 +464,14 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
 
     /// @dev Keep the first digest on a tie. Older signatures must cover unchanged data.
     function _remember(RRUtils.SignedSet memory s) private {
-        Seen storage last = _parents[NameCoder.namehash(s.name, 0)][s.typeCovered];
+        (uint32 last, bytes28 lastDigest) = getInception(s.name, s.typeCovered);
         bytes28 digest = bytes28(DNSClaimChecker.computeRecordHash(s.data));
-        if (
-            (last.inception != 0 || last.digest != 0) &&
-            RRUtils.serialNumberGte(last.inception, s.inception)
-        ) {
-            if (last.inception == s.inception || last.digest == digest)
+        if ((last != 0 || lastDigest != 0) && RRUtils.serialNumberGte(last, s.inception)) {
+            if (last == s.inception || lastDigest == digest)
                 return;
             revert StaleProof();
         }
-        last.inception = s.inception;
-        last.digest = digest;
+        _parents[NameCoder.namehash(s.name, 0)][s.typeCovered] = Seen(s.inception, digest);
     }
 
     /// @dev Restrict creation and synchronization to public TLDs.

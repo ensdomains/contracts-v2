@@ -386,6 +386,11 @@ contract DNSRegistrarTest is V2Fixture {
         IDNSRegistrar previous = IDNSRegistrar(address(0x1234));
         bytes32 node = NameCoder.namehash(name, 0);
         vm.mockCall(address(previous), abi.encodeCall(previous.inceptions, (node)), abi.encode(time));
+        vm.mockCall(
+            address(previous),
+            abi.encodeWithSelector(previous.getInception.selector),
+            abi.encode(uint32(0), bytes28(0))
+        );
         _deploy(previous);
         assertEq(registrar.inceptions(node), time);
     }
@@ -528,6 +533,45 @@ contract DNSRegistrarTest is V2Fixture {
         registrar.claim(name, none, resolver, proof);
         assertEq(registrar.inceptions(node), 3);
         assertEq(child.findOwner("alice"), safe);
+    }
+
+    function test_previousParent() external {
+        vm.warp(1_800_000_000);
+        uint32 time = 1_799_999_000;
+        bytes memory zone = NameCoder.encode("co");
+        _records(time, 1, time, alice);
+        (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+        DNSRegistrar previous = registrar;
+        _deploy(previous);
+        child.grantRootRoles(
+            Roles.ROLE_REGISTRAR | Roles.ROLE_REGISTER_RESERVED | Roles.ROLE_UNREGISTER,
+            address(registrar)
+        );
+        (uint32 last, bytes28 digest) = previous.getInception(zone, RRUtils.DNSTYPE_TXT);
+        assertEq(last, time);
+        assertNotEq(bytes32(digest), bytes32(0));
+        (uint32 copied, bytes28 copiedDigest) = registrar.getInception(zone, RRUtils.DNSTYPE_TXT);
+        assertEq(copied, last);
+        assertEq(bytes32(copiedDigest), bytes32(digest));
+
+        _records(time - 1, 2, time + 1, safe);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+        assertEq(child.findOwner("alice"), alice);
+
+        uint256 snap = vm.snapshotState();
+        _records(time - 1, 1, time + 1, safe);
+        registrar.claim(name, none, resolver, proof);
+        assertEq(child.findOwner("alice"), safe);
+        assertTrue(vm.revertToState(snap));
+
+        _records(time + 1, 2, time + 1, safe);
+        registrar.claim(name, none, resolver, proof);
+        assertEq(child.findOwner("alice"), safe);
+        (last, ) = registrar.getInception(zone, RRUtils.DNSTYPE_TXT);
+        assertEq(last, time + 1);
+        (last, ) = previous.getInception(zone, RRUtils.DNSTYPE_TXT);
+        assertEq(last, time);
     }
 
     function _rejectLeaf(bytes memory wire, uint16 kind, bytes memory data) internal {

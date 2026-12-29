@@ -6,7 +6,7 @@ import {DNSSEC} from "@ens/contracts/dnssec-oracle/DNSSEC.sol";
 import {IPermissionedRegistry} from "../../registry/interfaces/IPermissionedRegistry.sol";
 import {IRegistry} from "../../registry/interfaces/IRegistry.sol";
 
-/// @dev Interface selector: `0x09f612b9`
+/// @dev Interface selector: `0x1a7fa863`
 interface IDNSRegistrar {
     /// @notice Set the default resolver for imports and TLD synchronization.
     /// @param resolver Resolver for default imports and synchronized TLDs.
@@ -62,4 +62,14 @@ interface IDNSRegistrar {
     /// @param node Namehash of the imported name.
     /// @return The accepted signature time, or zero if unknown.
     function inceptions(bytes32 node) external view returns (uint32);
+
+    /// @notice Return the last accepted DS or DNSKEY set for this name.
+    /// @param name DNS-encoded name of the record set.
+    /// @param typeCovered DNS resource record type.
+    /// @return inception The accepted signature time, or zero if unknown.
+    /// @return recordHash The digest of the record data, or zero if unknown.
+    function getInception(bytes calldata name, uint16 typeCovered)
+        external
+        view
+        returns (uint32 inception, bytes28 recordHash);
 }
