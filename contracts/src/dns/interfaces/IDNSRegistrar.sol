@@ -8,8 +8,8 @@ import {IRegistry} from "../../registry/interfaces/IRegistry.sol";
 
 /// @dev Interface selector: `0x1a7fa863`
 interface IDNSRegistrar {
-    /// @notice Set the default resolver for imports and TLD synchronization.
-    /// @param resolver Resolver for default imports and synchronized TLDs.
+    /// @notice Set the default resolver for imports, reservations and TLD synchronization.
+    /// @param resolver Resolver for default imports, reservations and synchronized TLDs.
     function setDefaultResolver(address resolver) external;
 
     /// @notice Reserve a name with an ENSv1 owner under a Safe-held TLD.
@@ -29,7 +29,8 @@ interface IDNSRegistrar {
     /// @return The new registry.
     function makeRegistry(string calldata label) external returns (IPermissionedRegistry);
 
-    /// @notice Enable a public TLD and update its resolver.
+    /// @notice Enable a public TLD, update its resolver and restore its stored registry.
+    ///         A TLD that the Safe does not hold keeps its resolver and registry.
     /// @param label TLD label to synchronize.
     function syncTLD(string calldata label) external;
 
@@ -40,7 +41,7 @@ interface IDNSRegistrar {
     /// @notice Import the DNS owner and return the parent registry and token ID.
     /// @param name DNS-encoded name to import.
     /// @param subregistry Registry to attach to the imported name.
-    /// @param resolver Resolver to use for a new entry.
+    /// @param resolver Resolver to use for a new entry or a new owner.
     /// @param rrs DNSSEC proof of the owner record.
     /// @return parentRegistry Registry that contains the name.
     /// @return tokenId Token for the name.

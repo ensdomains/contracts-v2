@@ -21,6 +21,20 @@ import {UserRegistry, IAddressSet, IRegistryURIRenderer} from "~src/registry/Use
 import {RegistryRolesLib as Roles} from "~src/registry/libraries/RegistryRolesLib.sol";
 import {EACBaseRolesLib} from "~src/access-control/libraries/EACBaseRolesLib.sol";
 
+/// @dev Claim to be the registry of `co`, but implement nothing else.
+contract FakeRegistry {
+    IRegistry immutable ROOT;
+
+    constructor(IRegistry root) {
+        ROOT = root;
+    }
+
+    function getParent() external view returns (IRegistry, string memory) {
+        return (ROOT, "co");
+    }
+}
+
+
 /// @dev Use real registries with a controlled DNSSEC response.
 contract DNSRegistrarTest is V2Fixture {
     DNSRegistrar registrar;
@@ -142,6 +156,39 @@ contract DNSRegistrarTest is V2Fixture {
         vm.prank(safe);
         rootRegistry.setSubregistry(id, none);
         registrar.claim(name, none, resolver, proof);
+    }
+
+    function test_fakeRegistry() external {
+        uint256 id = uint256(keccak256("co"));
+        IRegistry fake = IRegistry(address(new FakeRegistry(rootRegistry)));
+        vm.prank(safe);
+        rootRegistry.setSubregistry(id, fake);
+        vm.expectRevert(bytes(""));
+        registrar.claim(name, none, resolver, proof);
+        registrar.syncTLD("co");
+        assertEq(address(registrar.registry(id)), address(fake));
+
+        // A different TLD is not affected.
+        rootRegistry.grantRootRoles(Roles.ROLE_REGISTRAR, address(registrar));
+        registrar.syncTLD("other");
+        name = NameCoder.encode("alice.other");
+        _answer(alice, 1);
+        (IPermissionedRegistry other, ) = registrar.claim(name, none, resolver, proof);
+        assertEq(other.findOwner("alice"), alice);
+        assertEq(address(rootRegistry.getSubregistry("other")), address(other));
+
+        // The Safe can replace the registry.
+        PermissionedRegistry child =
+            new PermissionedRegistry(labelStore, address(this), EACBaseRolesLib.ALL_ROLES);
+        child.setParent(rootRegistry, "co");
+        child.grantRootRoles(other.roles(0, address(registrar)), address(registrar));
+        vm.prank(safe);
+        rootRegistry.setSubregistry(id, child);
+        name = NameCoder.encode("alice.co");
+        _answer(alice, 1);
+        registrar.claim(name, none, resolver, proof);
+        assertEq(child.findOwner("alice"), alice);
+        assertEq(address(registrar.registry(id)), address(child));
     }
 
     function test_suffixBoundary() external {
@@ -505,9 +552,9 @@ contract DNSRegistrarTest is V2Fixture {
     function _records(uint32 parentTime, uint8 value, uint32 ownerTime, address account) internal {
         RRUtils.SignedSet[] memory sets = new RRUtils.SignedSet[](2);
         sets[0].name = NameCoder.encode("co");
-        sets[0].typeCovered = RRUtils.DNSTYPE_TXT;
+        sets[0].typeCovered = RRUtils.DNSTYPE_DNSKEY;
         sets[0].inception = parentTime;
-        sets[0].data = abi.encodePacked(sets[0].name, hex"001000010000003c000201", value);
+        sets[0].data = abi.encodePacked(sets[0].name, hex"003000010000003c000201", value);
         sets[1].name = abi.encodePacked("\x04_ens", name);
         sets[1].typeCovered = RRUtils.DNSTYPE_TXT;
         sets[1].inception = ownerTime;
@@ -535,6 +582,25 @@ contract DNSRegistrarTest is V2Fixture {
         assertEq(child.findOwner("alice"), safe);
     }
 
+    function test_sameTimeParent() external {
+        bytes memory zone = NameCoder.encode("co");
+        _records(2, 1, 2, alice);
+        (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+        (, bytes28 digest) = registrar.getInception(zone, RRUtils.DNSTYPE_DNSKEY);
+
+        // A different set with the same time is accepted, and the first one stays in storage.
+        _records(2, 2, 3, safe);
+        registrar.claim(name, none, resolver, proof);
+        assertEq(child.findOwner("alice"), safe);
+        (uint32 last, bytes28 stored) = registrar.getInception(zone, RRUtils.DNSTYPE_DNSKEY);
+        assertEq(last, 2);
+        assertEq(bytes32(stored), bytes32(digest));
+
+        _records(1, 2, 4, alice);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+    }
+
     function test_previousParent() external {
         vm.warp(1_800_000_000);
         uint32 time = 1_799_999_000;
@@ -547,10 +613,11 @@ contract DNSRegistrarTest is V2Fixture {
             Roles.ROLE_REGISTRAR | Roles.ROLE_REGISTER_RESERVED | Roles.ROLE_UNREGISTER,
             address(registrar)
         );
-        (uint32 last, bytes28 digest) = previous.getInception(zone, RRUtils.DNSTYPE_TXT);
+        (uint32 last, bytes28 digest) = previous.getInception(zone, RRUtils.DNSTYPE_DNSKEY);
         assertEq(last, time);
         assertNotEq(bytes32(digest), bytes32(0));
-        (uint32 copied, bytes28 copiedDigest) = registrar.getInception(zone, RRUtils.DNSTYPE_TXT);
+        (uint32 copied, bytes28 copiedDigest) =
+            registrar.getInception(zone, RRUtils.DNSTYPE_DNSKEY);
         assertEq(copied, last);
         assertEq(bytes32(copiedDigest), bytes32(digest));
 
@@ -568,9 +635,9 @@ contract DNSRegistrarTest is V2Fixture {
         _records(time + 1, 2, time + 1, safe);
         registrar.claim(name, none, resolver, proof);
         assertEq(child.findOwner("alice"), safe);
-        (last, ) = registrar.getInception(zone, RRUtils.DNSTYPE_TXT);
+        (last, ) = registrar.getInception(zone, RRUtils.DNSTYPE_DNSKEY);
         assertEq(last, time + 1);
-        (last, ) = previous.getInception(zone, RRUtils.DNSTYPE_TXT);
+        (last, ) = previous.getInception(zone, RRUtils.DNSTYPE_DNSKEY);
         assertEq(last, time);
     }
 

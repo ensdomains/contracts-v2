@@ -1005,14 +1005,14 @@ The phases run in this order:
 ### Switch the DNS registrar
 
 The DNSRegistrarV2 deployment uses the current UserRegistryImpl and VerifiableFactory.
-It uses the v1 registrar for previous signature times.
+It uses the v1 registrar for previous signature times and parent records.
 The script grants the two root roles if the deployer has the required admin roles.
 Before the switch, the role audit expects both TemporaryDNSRegistrar and DNSRegistrarV2
 to hold REGISTRAR and REGISTER_RESERVED on RootRegistry.
 On mainnet, include the following calls in the DAO proposal.
 
-1. Grant DNSRegistrar the missing REGISTRAR and REGISTER_RESERVED roles on RootRegistry.
-2. Use the token Safe to call RootRegistry.setApprovalForAll for DNSRegistrar with true.
+1. Grant DNSRegistrarV2 the missing REGISTRAR and REGISTER_RESERVED roles on RootRegistry.
+2. Use the token Safe to call RootRegistry.setApprovalForAll for DNSRegistrarV2 with true.
 3. Use the same Safe to set the approval for TemporaryDNSRegistrar to false.
 4. Revoke both root roles from TemporaryDNSRegistrar.
 

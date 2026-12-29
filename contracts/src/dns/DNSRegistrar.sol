@@ -73,7 +73,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     ///      inception could make each newer proof look stale.
     uint32 private constant MAX_SIGNATURE_AGE = 7300 days;
 
-    /// @dev Registry management rights and their corresponding admin rights.
+    /// @dev Registry management rights for the DAO.
     uint256 private constant DAO_ROLES =
         Roles.ROLE_REGISTRAR |
         Roles.ROLE_REGISTER_RESERVED |
@@ -124,14 +124,14 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @notice Shared list of public suffixes.
     PublicSuffixList public immutable SUFFIXES;
 
-    /// @notice Source of earlier owner signature times.
+    /// @notice Source of earlier owner signature times and parent records.
     IDNSRegistrar public immutable PREVIOUS_REGISTRAR;
 
     ////////////////////////////////////////////////////////////////////////
     // Storage
     ////////////////////////////////////////////////////////////////////////
 
-    /// @notice Resolver for imports with default settings.
+    /// @notice Resolver for default imports, reservations and synchronized TLDs.
     address public defaultResolver;
 
     /// @notice Oracle authorized to take registry administration.
@@ -178,7 +178,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @dev Error selector: `0xe03f6024`
     error PermissionDenied(address caller, address owner);
 
-    /// @notice No usable registry exists for the parent.
+    /// @notice No usable registry exists for the TLD or parent name.
     /// @dev Error selector: `0x11d07a47`
     error MissingRegistry();
 
