@@ -47,6 +47,7 @@ export default execute(
         dnssecGatewayProvider.address,
         batchGatewayProvider.address,
         contractNamer.address,
+        publicSuffixList.address,
       ],
     });
 

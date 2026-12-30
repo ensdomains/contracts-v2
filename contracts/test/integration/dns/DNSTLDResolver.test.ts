@@ -2,14 +2,19 @@ import { shouldSupportInterfaces } from "@ensdomains/hardhat-chai-matchers-viem/
 import hre from "hardhat";
 import {
   type Address,
+  decodeFunctionData,
   encodeAbiParameters,
   encodeErrorResult,
+  encodeFunctionResult,
   getAddress,
+  type Hex,
+  parseAbi,
   stringToHex,
   zeroAddress,
 } from "viem";
 import { describe, expect, it } from "vitest";
 
+import { createHttpServer } from "../../utils/createHttpServer.js";
 import { expectVar } from "../../utils/expectVar.js";
 import {
   bundleCalls,
@@ -18,6 +23,7 @@ import {
 } from "../../utils/resolutions.js";
 import { shouldSupportFeatures } from "../../utils/supportsFeatures.js";
 import {
+  dnsDecodeName,
   dnsEncodeName,
   COIN_TYPE_DEFAULT,
   COIN_TYPE_ETH,
@@ -51,8 +57,46 @@ const dnsOracleGatewayDataURL = `data:application/json,{"data":"${encodeAbiParam
       ],
     },
   ],
-  [[{ rrset: "0x", sig: "0x" }]],
+  [[{ rrset: "0x00", sig: "0x00" }]], // not the empty pair, which means "no record"
 )}"}`;
+
+const dnsGatewayAbi = parseAbi([
+  "struct RRSetWithSignature { bytes rrset; bytes sig; }",
+  "function resolve(bytes name, uint16 qtype) view returns (RRSetWithSignature[])",
+]);
+
+// Serves TXT records like the DNSSEC gateway. A name without records gets the empty pair.
+function createDNSGateway(
+  records: Record<string, string[] | null>,
+  requested: string[],
+) {
+  return createHttpServer(async (req, res) => {
+    let body = "";
+    for await (const x of req) body += x;
+    const { args } = decodeFunctionData({
+      abi: dnsGatewayAbi,
+      data: JSON.parse(body).data,
+    });
+    const name = dnsDecodeName(args[0]);
+    requested.push(name);
+    const txts = records[name];
+    let answer: { rrset: Hex; sig: Hex } = { rrset: "0x", sig: "0x" };
+    if (txts === null) {
+      answer = { rrset: "0x", sig: "0xbad0" };
+    } else if (txts) {
+      answer = {
+        rrset: encodeRRs(txts.map((x) => makeTXT(name, x))),
+        sig: "0x01",
+      };
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify({
+        data: encodeFunctionResult({ abi: dnsGatewayAbi, result: [answer] }),
+      }),
+    );
+  });
+}
 
 async function fixture() {
   const v1 = await deployV1Fixture(network);
@@ -70,6 +114,10 @@ async function fixture() {
     [v2.walletClient.account.address, [dnsOracleGatewayDataURL]],
   );
   const myResolver = await v2.deployPermissionedResolver();
+  const publicSuffixList = await network.viem.deployContract(
+    "SimplePublicSuffixList",
+  );
+  await publicSuffixList.write.addPublicSuffixes([[dnsEncodeName("com")]]);
   const dnsTLDResolver = await network.viem.deployContract("DNSTLDResolver", [
     v1.ensRegistry.address,
     v2.rootRegistry.address,
@@ -77,6 +125,7 @@ async function fixture() {
     oracleGatewayProvider.address,
     v2.batchGatewayProvider.address,
     v2.contractNamer.address,
+    publicSuffixList.address,
   ]);
   const fakeDNSRegistrarV1 = await v1.root.read.owner();
   const suffixes = ["com"];
@@ -104,6 +153,7 @@ async function fixture() {
     mockDNSSEC,
     dnsTLDResolverV1,
     oracleGatewayProvider,
+    publicSuffixList,
     myResolver,
     dnsTLDResolver,
     dnsTXTResolver,
@@ -394,6 +444,170 @@ describe("DNSTLDResolver", () => {
         ]);
         await F.expectGasless(kp, F.ssResolver.address);
       });
+    });
+  });
+
+  describe("ENS1* parent records", () => {
+    const otherAddress = "0x8000000000000000000000000000000000000002";
+    const own = (a: string) => `ENS1 ${dnsTXTResolverName} a[60]=${a}`;
+    const parent = (a: string) => `ENS1* ${dnsTXTResolverName} a[60]=${a}`;
+
+    // TXT records by name. `null` is a lookup that the gateway could not prove.
+    async function lookup(
+      name: string,
+      records: Record<string, string[] | null>,
+      suffixes: string[] = [],
+    ) {
+      const F = await network.networkHelpers.loadFixture(fixture);
+      const requested: string[] = [];
+      const gateway = await createDNSGateway(records, requested);
+      try {
+        const echo = await network.viem.deployContract("MockDNSSECEcho");
+        const provider = await network.viem.deployContract("GatewayProvider", [
+          F.v2.walletClient.account.address,
+          [gateway.url],
+        ]);
+        await F.publicSuffixList.write.addPublicSuffixes([
+          suffixes.map((x) => dnsEncodeName(x)),
+        ]);
+        const resolver = await network.viem.deployContract("DNSTLDResolver", [
+          F.v1.ensRegistry.address,
+          F.v2.rootRegistry.address,
+          echo.address,
+          provider.address,
+          F.v2.batchGatewayProvider.address,
+          F.v2.contractNamer.address,
+          F.publicSuffixList.address,
+        ]);
+        const [res] = makeResolutions({
+          name,
+          addresses: [{ coinType: COIN_TYPE_ETH, value: testAddress }],
+        });
+        const dns = dnsEncodeName(name);
+        const [target] = await resolver.read.getResolver([dns]);
+        const found = target !== zeroAddress;
+        if (found) {
+          expectVar({ target }).toEqualAddress(F.dnsTXTResolver.address);
+        }
+        requested.length = 0;
+        const call = resolver.read.resolve([dns, res.call]);
+        if (!found) {
+          await expect(call)
+            .toBeRevertedWithCustomError("UnreachableName")
+            .withArgs([dns]);
+          return { address: null, requested };
+        }
+        const answer = await call;
+        const address = [testAddress, otherAddress].find(
+          (x) =>
+            encodeAbiParameters([{ type: "address" }], [x as Address]) ===
+            answer,
+        );
+        return { address, requested };
+      } finally {
+        await gateway.close();
+      }
+    }
+
+    it("applies to a subdomain", async () => {
+      const { address, requested } = await lookup("sub.test.com", {
+        "test.com": [parent(testAddress)],
+      });
+      expectVar({ address }).toStrictEqual(testAddress);
+      expectVar({ requested }).toStrictEqual(["sub.test.com", "test.com"]);
+    });
+
+    it("applies at any depth", async () => {
+      const { address } = await lookup("a.b.sub.test.com", {
+        "test.com": [parent(testAddress)],
+      });
+      expectVar({ address }).toStrictEqual(testAddress);
+    });
+
+    it("does not apply to its own name", async () => {
+      const { address } = await lookup("test.com", {
+        "test.com": [parent(testAddress)],
+      });
+      expectVar({ address }).toBeNull();
+    });
+
+    it("ENS1 does not apply to a subdomain", async () => {
+      const { address } = await lookup("sub.test.com", {
+        "test.com": [own(testAddress)],
+      });
+      expectVar({ address }).toBeNull();
+    });
+
+    it("the name's own ENS1 wins, with no request for the parent", async () => {
+      const { address, requested } = await lookup("sub.test.com", {
+        "sub.test.com": [own(testAddress)],
+        "test.com": [parent(otherAddress)],
+      });
+      expectVar({ address }).toStrictEqual(testAddress);
+      expectVar({ requested }).toStrictEqual(["sub.test.com"]);
+    });
+
+    it("the nearest parent wins", async () => {
+      const { address } = await lookup("a.sub.test.com", {
+        "sub.test.com": [parent(testAddress)],
+        "test.com": [parent(otherAddress)],
+      });
+      expectVar({ address }).toStrictEqual(testAddress);
+    });
+
+    it("an unrelated TXT record does not stop the search", async () => {
+      const { address } = await lookup("sub.test.com", {
+        "sub.test.com": ["v=spf1 -all"],
+        "test.com": ["v=spf1 -all", parent(testAddress)],
+      });
+      expectVar({ address }).toStrictEqual(testAddress);
+    });
+
+    it("an invalid own ENS1 stops the search", async () => {
+      const { address } = await lookup("sub.test.com", {
+        "sub.test.com": ["ENS1 nothing.eth"],
+        "test.com": [parent(testAddress)],
+      });
+      expectVar({ address }).toBeNull();
+    });
+
+    it("an invalid nearer parent stops the search", async () => {
+      const { address } = await lookup("a.sub.test.com", {
+        "sub.test.com": ["ENS1* nothing.eth"],
+        "test.com": [parent(testAddress)],
+      });
+      expectVar({ address }).toBeNull();
+    });
+
+    it("a failed proof for the name is not absence", async () => {
+      await expect(
+        lookup("sub.test.com", {
+          "sub.test.com": null,
+          "test.com": [parent(testAddress)],
+        }),
+      ).rejects.toThrow("InvalidProof");
+    });
+
+    it("a failed proof for a nearer parent is not absence", async () => {
+      await expect(
+        lookup("a.sub.test.com", {
+          "sub.test.com": null,
+          "test.com": [parent(testAddress)],
+        }),
+      ).rejects.toThrow("InvalidProof");
+    });
+
+    it("a public suffix is never a parent", async () => {
+      const { address, requested } = await lookup(
+        "sub.test.co.com",
+        { "co.com": [parent(testAddress)], com: [parent(testAddress)] },
+        ["co.com"],
+      );
+      expectVar({ address }).toBeNull();
+      expectVar({ requested: [...requested].sort() }).toStrictEqual([
+        "sub.test.co.com",
+        "test.co.com",
+      ]);
     });
   });
 

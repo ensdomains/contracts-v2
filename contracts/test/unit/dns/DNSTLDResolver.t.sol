@@ -7,6 +7,7 @@ import {Test} from "forge-std/Test.sol";
 
 import {ENS} from "@ens/contracts/registry/ENS.sol";
 import {DNSSEC} from "@ens/contracts/dnssec-oracle/DNSSEC.sol";
+import {PublicSuffixList} from "@ens/contracts/dnsregistrar/PublicSuffixList.sol";
 import {HexUtils} from "@ens/contracts/utils/HexUtils.sol";
 import {GatewayProvider} from "@ens/contracts/ccipRead/GatewayProvider.sol";
 import {IAddrResolver} from "@ens/contracts/resolvers/profiles/IAddrResolver.sol";
@@ -127,7 +128,8 @@ contract MockDNS is DNSTLDResolver {
             DNSSEC(address(0)),
             new GatewayProvider(address(1), new string[](0)),
             new GatewayProvider(address(1), new string[](0)),
-            IContractNamer(address(0))
+            IContractNamer(address(0)),
+            PublicSuffixList(address(0))
         )
     {}
     function readTXT(bytes memory v) external pure returns (bytes memory) {

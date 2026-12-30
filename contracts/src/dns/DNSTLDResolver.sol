@@ -3,6 +3,7 @@ pragma solidity 0.8.25;
 
 import {CCIPReader, OffchainLookup} from "@ens/contracts/ccipRead/CCIPBatcher.sol";
 import {IGatewayProvider} from "@ens/contracts/ccipRead/IGatewayProvider.sol";
+import {PublicSuffixList} from "@ens/contracts/dnsregistrar/PublicSuffixList.sol";
 import {DNSSEC} from "@ens/contracts/dnssec-oracle/DNSSEC.sol";
 import {IDNSGateway} from "@ens/contracts/dnssec-oracle/IDNSGateway.sol";
 import {RRUtils} from "@ens/contracts/dnssec-oracle/RRUtils.sol";
@@ -29,13 +30,17 @@ import {DelegatedContractNamer} from "../utils/DelegatedContractNamer.sol";
 ///      Only TXT records beginning with this prefix are considered during resolution.
 bytes constant TXT_PREFIX = "ENS1 ";
 
+/// @dev The prefix of a TXT record that applies to the subdomains of its name, and not to the name.
+bytes constant TXT_PARENT_PREFIX = "ENS1* ";
+
 /// @notice Multi-step resolver for DNS TLD names. Resolution follows this priority:
 ///
 /// 1. Check for an imported name in the ENSv1 registry. If found, delegate to it directly.
 /// 2. Otherwise, query the DNSSEC oracle via CCIP-Read (EIP-3668) for TXT records.
 /// 3. Verify the DNSSEC proof, find the first `ENS1`-prefixed TXT record, parse it into a
 ///    resolver address and context.
-/// 4. Call the parsed resolver with the context.
+/// 4. If absent, check parent ENS1* records below the nearest public suffix.
+/// 5. Call the parsed resolver with the context.
 ///
 /// Implements `IVerifiableResolver` to expose the DNSSEC oracle address and gateways for
 /// verification.
@@ -68,6 +73,9 @@ contract DNSTLDResolver is
     ///         resolvers.
     IGatewayProvider public immutable BATCH_GATEWAY_PROVIDER;
 
+    /// @notice Shared list of public suffixes. Parent lookups stop below the nearest listed suffix.
+    PublicSuffixList public immutable SUFFIXES;
+
     ////////////////////////////////////////////////////////////////////////
     // Errors
     ////////////////////////////////////////////////////////////////////////
@@ -86,13 +94,15 @@ contract DNSTLDResolver is
     /// @param oracleGatewayProvider The gateway provider for the DNSSEC oracle CCIP-Read queries.
     /// @param batchGatewayProvider The gateway provider for batch CCIP-Read calls when forwarding resolution to downstream resolvers.
     /// @param contractNamer Delegated contract namer.
+    /// @param suffixes Shared public suffix list.
     constructor(
         ENS ensRegistryV1,
         IPermissionedRegistry rootRegistry,
         DNSSEC dnssecOracle,
         IGatewayProvider oracleGatewayProvider,
         IGatewayProvider batchGatewayProvider,
-        IContractNamer contractNamer
+        IContractNamer contractNamer,
+        PublicSuffixList suffixes
     )
         CCIPReader(DEFAULT_UNSAFE_CALL_GAS)
         DelegatedContractNamer(contractNamer)
@@ -102,6 +112,7 @@ contract DNSTLDResolver is
         DNSSEC_ORACLE = dnssecOracle;
         ORACLE_GATEWAY_PROVIDER = oracleGatewayProvider;
         BATCH_GATEWAY_PROVIDER = batchGatewayProvider;
+        SUFFIXES = suffixes;
     }
 
     /// @inheritdoc DelegatedContractNamer
@@ -211,7 +222,7 @@ contract DNSTLDResolver is
         view
         returns (address, bool)
     {
-        (address resolver, ) = _verifyDNSSEC(name, response);
+        (address resolver, ) = _lookup(name, response, this.parentResolverCallback.selector, name);
         return (resolver, true);
     }
 
@@ -246,8 +257,64 @@ contract DNSTLDResolver is
         returns (bytes memory)
     {
         (bytes memory name, bytes memory call) = abi.decode(extraData, (bytes, bytes));
-        (address resolver, bytes memory context) = _verifyDNSSEC(name, response);
+        (address resolver, bytes memory context) =
+            _lookup(name, response, this.parentResolveCallback.selector, extraData);
         return callResolver(resolver, name, call, true, context, BATCH_GATEWAY_PROVIDER.gateways()); // ==> step 3
+    }
+
+    /// @notice Request the TXT records of one parent. Always reverts `OffchainLookup`.
+    /// @dev Called by the batch gateway, once for each parent.
+    /// @param parent The DNS-encoded parent name.
+    /// @return The unverified gateway response.
+    function requestParent(bytes calldata parent) external view returns (bytes memory) {
+        revert OffchainLookup(
+            address(this),
+            ORACLE_GATEWAY_PROVIDER.gateways(),
+            abi.encodeCall(IDNSGateway.resolve, (parent, RRUtils.DNSTYPE_TXT)),
+            this.rawCallback.selector,
+            ""
+        );
+    }
+
+    /// @notice CCIP-Read callback for `requestParent()`.
+    /// @dev Verification is deferred until this parent is needed.
+    /// @param response The response data.
+    /// @return The unverified gateway response.
+    function rawCallback(bytes calldata response, bytes calldata)
+        external
+        pure
+        returns (bytes memory)
+    {
+        return response;
+    }
+
+    /// @notice CCIP-Read callback for `getResolver()` after the parent batch.
+    /// @param response The response data.
+    /// @param name The DNS-encoded name.
+    /// @return resolver The underlying resolver address.
+    /// @return offchain `true` if `resolver` is offchain.
+    function parentResolverCallback(bytes calldata response, bytes calldata name)
+        external
+        view
+        returns (address, bool)
+    {
+        (address target, ) = _parents(name, response);
+        return (target, true);
+    }
+
+    /// @notice CCIP-Read callback for `resolve()` after the parent batch.
+    ///         Reverts `UnreachableName` if no record is found.
+    /// @param response The response data.
+    /// @param extra The contextual data passed from `resolve()`.
+    /// @return The abi-encoded result from the resolver.
+    function parentResolveCallback(bytes calldata response, bytes calldata extra)
+        external
+        view
+        returns (bytes memory)
+    {
+        (bytes memory name, bytes memory data) = abi.decode(extra, (bytes, bytes));
+        (address target, bytes memory context) = _parents(name, response);
+        return callResolver(target, name, data, true, context, BATCH_GATEWAY_PROVIDER.gateways());
     }
 
     /// @notice Parse DNSSEC TXT record into parts.
@@ -260,17 +327,7 @@ contract DNSTLDResolver is
         view
         returns (address resolver, bytes memory context)
     {
-        uint256 p = TXT_PREFIX.length;
-        uint256 n = txt.length;
-        if (n > p && BytesUtils.equals(txt, 0, TXT_PREFIX, 0, p)) {
-            uint256 sep = BytesUtils.find(txt, p, n - p, " ");
-            if (sep < n) {
-                context = BytesUtils.substring(txt, sep + 1, n - sep - 1);
-            } else {
-                sep = n;
-            }
-            resolver = _parseResolver(BytesUtils.substring(txt, p, sep - p));
-        }
+        return _parse(txt, TXT_PREFIX);
     }
 
     ////////////////////////////////////////////////////////////////////////
@@ -298,34 +355,131 @@ contract DNSTLDResolver is
         }
     }
 
-    /// @dev Verifies a DNSSEC proof and scans the resulting resource records for the first
-    ///      valid `ENS1`-prefixed TXT record. Returns the parsed resolver and context from
-    ///      that record, or `address(0)` if no matching record is found.
-    /// @param name The DNS-encoded name the records should belong to.
-    /// @param oracleWitness The ABI-encoded `DNSSEC.RRSetWithSignature[]` proof from the gateway.
-    /// @return resolver The resolver address parsed from the first valid `ENS1` TXT record.
-    /// @return context The context bytes following the resolver in the TXT record.
-    function _verifyDNSSEC(bytes memory name, bytes calldata oracleWitness)
+    /// @dev Both markers have the same payload format.
+    /// @param txt The TXT record.
+    /// @param prefix The marker, `TXT_PREFIX` or `TXT_PARENT_PREFIX`.
+    /// @return resolver The resolver address or null if wrong format or name didn't resolve.
+    /// @return context The context data.
+    function _parse(bytes memory txt, bytes memory prefix)
         internal
         view
         returns (address resolver, bytes memory context)
     {
-        DNSSEC.RRSetWithSignature[] memory rrsets =
-            abi.decode(oracleWitness, (DNSSEC.RRSetWithSignature[]));
-        (bytes memory data, ) = DNSSEC_ORACLE.verifyRRSet(rrsets);
-        for (
-            RRUtils.RRIterator memory iter = RRUtils.iterateRRs(data, 0);
-            !RRUtils.done(iter);
-            RRUtils.next(iter)
-        ) {
-            if (_isTXTForName(iter, name)) {
-                (resolver, context) = parseDNSSECRecord(
-                    _readTXT(iter.data, iter.rdataOffset, iter.nextOffset)
-                );
-                if (resolver != address(0)) {
-                    break; // https://github.com/ensdomains/ens-contracts/blob/289913d7e3923228675add09498d66920216fe9b/contracts/dnsregistrar/OffchainDNSResolver.sol#L111
-                }
+        uint256 p = prefix.length;
+        uint256 n = txt.length;
+        if (n > p && BytesUtils.equals(txt, 0, prefix, 0, p)) {
+            uint256 sep = BytesUtils.find(txt, p, n - p, " ");
+            if (sep < n) {
+                context = BytesUtils.substring(txt, sep + 1, n - sep - 1);
+            } else {
+                sep = n;
             }
+            resolver = _parseResolver(BytesUtils.substring(txt, p, sep - p));
+        }
+    }
+
+    /// @dev Check the exact name first. Collect only parents below a listed suffix.
+    /// @param name The DNS-encoded name.
+    /// @param response The gateway response for `name`.
+    /// @param callback The callback for the parent batch.
+    /// @param extra The contextual data for `callback`.
+    /// @return target The resolver address or null if no record was found.
+    /// @return context The context data.
+    function _lookup(
+        bytes memory name,
+        bytes calldata response,
+        bytes4 callback,
+        bytes calldata extra
+    )
+        internal
+        view
+        returns (address target, bytes memory context)
+    {
+        {
+            bool marked;
+            (target, context, marked) = _scan(name, response, TXT_PREFIX);
+            if (marked)
+                return (target, context);
+        }
+        bytes[] memory calls = new bytes[](RRUtils.labelCount(name, 0));
+        uint256 count;
+        for (uint256 off; name[off] != 0; off += 1 + uint8(name[off])) {
+            bytes memory part = BytesUtils.substring(name, off, name.length - off);
+            if (SUFFIXES.isPublicSuffix(part)) {
+                if (count == 0)
+                    break;
+                assembly { mstore(calls, count) }
+                Batch memory batch =
+                    createBatch(address(this), calls, BATCH_GATEWAY_PROVIDER.gateways());
+                ccipRead(
+                    address(this),
+                    abi.encodeCall(this.ccipBatch, (batch)),
+                    callback,
+                    IDENTITY_FUNCTION,
+                    extra
+                );
+            }
+            if (off != 0)
+                calls[count++] = abi.encodeCall(this.requestParent, (part));
+        }
+    }
+
+    /// @dev Read in name order. A failed lookup cannot establish absence.
+    /// @param name The DNS-encoded name.
+    /// @param response The response of the parent batch.
+    /// @return target The resolver address or null if no record was found.
+    /// @return context The context data.
+    function _parents(bytes memory name, bytes calldata response)
+        internal
+        view
+        returns (address target, bytes memory context)
+    {
+        Lookup[] memory lookups = abi.decode(response, (Batch)).lookups;
+        uint256 off;
+        for (uint256 i; i < lookups.length; ++i) {
+            off += 1 + uint8(name[off]);
+            Lookup memory item = lookups[i];
+            if ((item.flags & FLAGS_ANY_ERROR) != 0)
+                revert InvalidBatchGatewayResponse();
+            bytes memory parent = BytesUtils.substring(name, off, name.length - off);
+            bool marked;
+            (target, context, marked) = _scan(
+                parent,
+                abi.decode(item.data, (bytes)),
+                TXT_PARENT_PREFIX
+            );
+            if (marked)
+                return (target, context);
+        }
+    }
+
+    /// @dev Only the empty pair or a verified TXT set without the marker permits fallback.
+    /// @param owner The DNS-encoded name of the records.
+    /// @param witness The abi-encoded DNSSEC proof.
+    /// @param prefix The marker to find.
+    /// @return target The resolver address or null if no record was found.
+    /// @return context The context data.
+    /// @return marked `true` if a record starts with the marker.
+    function _scan(bytes memory owner, bytes memory witness, bytes memory prefix)
+        internal
+        view
+        returns (address target, bytes memory context, bool marked)
+    {
+        DNSSEC.RRSetWithSignature[] memory sets = abi.decode(witness, (DNSSEC.RRSetWithSignature[]));
+        if (sets.length == 1 && sets[0].rrset.length == 0 && sets[0].sig.length == 0)
+            return (address(0), "", false);
+        (bytes memory data, ) = DNSSEC_ORACLE.verifyRRSet(sets);
+        RRUtils.RRIterator memory iter = RRUtils.iterateRRs(data, 0);
+        for (; !RRUtils.done(iter); RRUtils.next(iter)) {
+            if (!_isTXTForName(iter, owner))
+                revert InvalidTXT();
+            bytes memory txt = _readTXT(iter.data, iter.rdataOffset, iter.nextOffset);
+            if (txt.length < prefix.length || !BytesUtils.equals(txt, 0, prefix, 0, prefix.length))
+                continue;
+            marked = true;
+            (target, context) = _parse(txt, prefix);
+            if (target != address(0))
+                break;
         }
     }
 

@@ -22,6 +22,7 @@ async function fixture() {
       F.DNSSECGatewayProvider.address,
       F.BatchGatewayProvider.address,
       F.ContractNamer.address,
+      F.SimplePublicSuffixList.address,
     ]);
   }
 
