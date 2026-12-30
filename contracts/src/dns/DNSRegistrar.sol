@@ -174,7 +174,7 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
     /// @dev Error selector: `0xfb6a64b3`
     error RegistryExists();
 
-    /// @notice Only the DNS owner can select custom settings.
+    /// @notice Only the DNS owner can select custom settings, and only the TLD holder can disable a name.
     /// @dev Error selector: `0xe03f6024`
     error PermissionDenied(address caller, address owner);
 
@@ -271,6 +271,33 @@ contract DNSRegistrar is Ownable, DelegatedContractNamer, IDNSRegistrar {
             0,
             type(uint64).max
         );
+    }
+
+    /// @inheritdoc IDNSRegistrar
+    function disable(bytes calldata name) external {
+        if (!isClaimable(name))
+            revert UnsupportedName(name);
+        (string memory label, uint256 offset) = NameCoder.extractLabel(name, 0);
+        string memory tld;
+        for (uint256 next = offset; name[next] != 0; ) {
+            (tld, next) = NameCoder.extractLabel(name, next);
+        }
+        address holder = ROOT_REGISTRY.findOwner(tld);
+        if (msg.sender != holder || holder == TOKEN_OWNER) {
+            revert PermissionDenied(msg.sender, holder);
+        }
+        IPermissionedRegistry parent = _claim(name, offset, false);
+        uint256 id = LibLabel.id(label);
+        if (parent.getStatus(id) != IPermissionedRegistry.Status.AVAILABLE) {
+            parent.unregister(id);
+        }
+        // This contract is not a resolver, so the name and its subdomains have no answer.
+        // A zero resolver would let the resolver of the TLD answer.
+        parent.register(label, address(0), IRegistry(address(0)), address(this), 0, type(uint64).max);
+        // A later registrar accepts an equal time for a name without an owner, so store the next second.
+        unchecked {
+            _times[NameCoder.namehash(name, 0)] = uint32(block.timestamp) + 1;
+        }
     }
 
     /// @inheritdoc IDNSRegistrar

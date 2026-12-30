@@ -758,4 +758,106 @@ contract DNSRegistrarTest is V2Fixture {
         assertEq(uint8(child.getStatus(id)), uint8(IPermissionedRegistry.Status.RESERVED));
         assertEq(child.getOwner(id), address(0));
     }
+
+    function _moveTLD(address holder) internal {
+        uint256 token = rootRegistry.getTokenId(uint256(keccak256("co")));
+        vm.prank(safe);
+        rootRegistry.unsafeTransfer(holder, token, "");
+    }
+
+    function _disable(address holder) internal {
+        vm.prank(holder);
+        registrar.disable(name);
+    }
+
+    function test_disableName() external {
+        address holder = makeAddr("holder");
+        (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+        _moveTLD(holder);
+        vm.warp(200);
+        _disable(holder);
+        uint256 id = uint256(keccak256("alice"));
+        assertEq(uint8(child.getStatus(id)), uint8(IPermissionedRegistry.Status.RESERVED));
+        assertEq(child.getOwner(id), address(0));
+        assertEq(address(child.getSubregistry("alice")), address(0));
+        assertEq(child.getResolver("alice"), address(registrar));
+        assertEq(child.getExpiry(id), type(uint64).max);
+        assertEq(child.roles(id, alice), 0);
+        assertEq(registrar.inceptions(NameCoder.namehash(name, 0)), 201);
+
+        // Only a proof that is signed later restores the name.
+        for (uint32 time = 199; time < 202; ++time) {
+            _answer(alice, time);
+            vm.expectRevert(DNSRegistrar.StaleProof.selector);
+            registrar.claim(name, none, resolver, proof);
+        }
+        vm.warp(202);
+        _answer(alice, 202);
+        registrar.claim(name, none, resolver, proof);
+        assertEq(child.findOwner("alice"), alice);
+        assertEq(child.getResolver("alice"), resolver);
+
+        // A name without an entry can also be disabled, and again.
+        name = NameCoder.encode("bob.co");
+        for (uint256 i; i < 2; ++i) {
+            _disable(holder);
+            assertEq(child.getResolver("bob"), address(registrar));
+            assertEq(child.findOwner("bob"), address(0));
+        }
+    }
+
+    function test_disableNameSender() external {
+        address holder = makeAddr("holder");
+        (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+
+        // Nobody can disable a name while the Safe holds the TLD.
+        address[3] memory senders = [safe, alice, address(this)];
+        for (uint256 i; i < senders.length; ++i) {
+            vm.expectRevert(
+                abi.encodeWithSelector(DNSRegistrar.PermissionDenied.selector, senders[i], safe)
+            );
+            _disable(senders[i]);
+        }
+        _moveTLD(holder);
+        for (uint256 i; i < senders.length; ++i) {
+            vm.expectRevert(
+                abi.encodeWithSelector(DNSRegistrar.PermissionDenied.selector, senders[i], holder)
+            );
+            _disable(senders[i]);
+        }
+        assertEq(child.findOwner("alice"), alice);
+
+        // The holder of one TLD has no rights in a different TLD.
+        rootRegistry.grantRootRoles(Roles.ROLE_REGISTRAR, address(registrar));
+        registrar.syncTLD("other");
+        name = NameCoder.encode("alice.other");
+        vm.expectRevert(abi.encodeWithSelector(DNSRegistrar.PermissionDenied.selector, holder, safe));
+        _disable(holder);
+
+        name = NameCoder.encode("co");
+        vm.expectRevert(abi.encodeWithSelector(DNSRegistrar.UnsupportedName.selector, name));
+        _disable(holder);
+    }
+
+    function test_disableNameNextRegistrar() external {
+        address holder = makeAddr("holder");
+        (IPermissionedRegistry child, ) = registrar.claim(name, none, resolver, proof);
+        _moveTLD(holder);
+        vm.warp(200);
+        _disable(holder);
+
+        // The next registrar accepts an equal time for a name without an owner.
+        _deploy(registrar);
+        child.grantRootRoles(
+            Roles.ROLE_REGISTRAR | Roles.ROLE_REGISTER_RESERVED | Roles.ROLE_UNREGISTER,
+            address(registrar)
+        );
+        _answer(alice, 200);
+        vm.expectRevert(DNSRegistrar.StaleProof.selector);
+        registrar.claim(name, none, resolver, proof);
+        vm.warp(201);
+        _answer(alice, 201);
+        registrar.claim(name, none, resolver, proof);
+        assertEq(child.findOwner("alice"), alice);
+    }
 }

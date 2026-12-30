@@ -6,7 +6,7 @@ import {DNSSEC} from "@ens/contracts/dnssec-oracle/DNSSEC.sol";
 import {IPermissionedRegistry} from "../../registry/interfaces/IPermissionedRegistry.sol";
 import {IRegistry} from "../../registry/interfaces/IRegistry.sol";
 
-/// @dev Interface selector: `0x1a7fa863`
+/// @dev Interface selector: `0x95b68dc9`
 interface IDNSRegistrar {
     /// @notice Set the default resolver for imports, reservations and TLD synchronization.
     /// @param resolver Resolver for default imports, reservations and synchronized TLDs.
@@ -15,6 +15,11 @@ interface IDNSRegistrar {
     /// @notice Reserve a name with an ENSv1 owner under a Safe-held TLD.
     /// @param name DNS-encoded name to reserve.
     function reserve(bytes calldata name) external;
+
+    /// @notice Stop resolution of a name below a TLD that the caller holds. The Safe cannot call it.
+    ///         Only an owner proof signed after this call can import the name again.
+    /// @param name DNS-encoded name to disable, with or without an entry.
+    function disable(bytes calldata name) external;
 
     /// @notice Select the Oracle for future TLD handovers. Set zero to disable them.
     /// @param oracle Account authorized to request handovers.
