@@ -1,4 +1,5 @@
 import hre from "hardhat";
+import { configVariable } from "hardhat/config";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -40,7 +41,7 @@ function safeProxyPrevalidatedSignature(caller: Address) {
   );
 }
 
-export async function forkAndAttach(network = "mainnet") {
+export async function forkAndAttach(network = "mainnet", blockNumber?: number) {
   if (network !== "mainnet") {
     throw new Error(`unsupported fork: ${network}`);
   }
@@ -48,7 +49,15 @@ export async function forkAndAttach(network = "mainnet") {
   const v1Dir = join(rootDir, `lib/ens-contracts/deployments/${network}`);
   const v2 = await loadLatestAddresses(join(rootDir, "deployments"), network);
 
-  const connection = await hre.network.connect(`${network}Fork`);
+  const connection = await hre.network.connect({
+    network: `${network}Fork`,
+    override:
+      blockNumber === undefined
+        ? undefined
+        : {
+            forking: { url: configVariable("MAINNET_RPC_URL"), blockNumber },
+          },
+  });
 
   const forkedFixture = async () => {
     const ENSRegistry = await connection.viem.getContractAt(
@@ -64,7 +73,7 @@ export async function forkAndAttach(network = "mainnet") {
       getV1DeploymentAddress("OffchainDNSResolver"),
     );
     const DNSRegistrar = await connection.viem.getContractAt(
-      "DNSRegistrar",
+      "lib/ens-contracts/contracts/dnsregistrar/DNSRegistrar.sol:DNSRegistrar",
       getV1DeploymentAddress("DNSRegistrar"),
     );
     const SimplePublicSuffixList = await connection.viem.getContractAt(
